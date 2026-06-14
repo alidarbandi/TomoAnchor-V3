@@ -58,6 +58,46 @@ QGroupBox::title {
     background-color: #273A59;
 }
 
+QWidget#CollapsibleSection {
+    background-color: #2E4568;
+    border: 1px solid #5F78A0;
+    border-radius: 7px;
+}
+
+QToolButton#CollapsibleSectionHeader {
+    background-color: #334D73;
+    color: #FFFFFF;
+    border: 0;
+    border-bottom: 1px solid #5F78A0;
+    border-top-left-radius: 7px;
+    border-top-right-radius: 7px;
+    padding: 8px 10px;
+    font-weight: 700;
+    text-align: left;
+}
+
+QToolButton#CollapsibleSectionHeader:hover {
+    background-color: #3D5C88;
+}
+
+QToolButton#CollapsibleSectionHeader:pressed {
+    background-color: #263A59;
+}
+
+QGroupBox#CollapsibleSectionContent {
+    margin-top: 0;
+    padding: 10px;
+    border: 0;
+    border-radius: 0;
+    background-color: #2E4568;
+    font-weight: 400;
+}
+
+QGroupBox#CollapsibleSectionContent::title {
+    padding: 0;
+    background: transparent;
+}
+
 QLabel,
 QCheckBox,
 QRadioButton {

@@ -13,6 +13,7 @@ from .config import AppConfig
 from .distributed_tigre import estimate_distributed_full_data_overhead_gb
 from .geometry_tigre import angles_for_tigre, geometry_report, params_from_config
 from .gpu_utils import resolve_gpu_selection
+from .gpu_pdhg_memory import plan_gpu_pdhg_memory
 from .io_utils import read_tiff_float32, save_image
 from .logging_utils import MemoryLog, write_text_lines
 from .metadata_zeiss import (
@@ -459,6 +460,15 @@ def execute_pipeline(
         memory_lines.append(f"{effective_solver} uses projection_streaming internally for stable batch scheduling.")
     memory_lines.extend(distributed_mode_notes)
     memory_lines.extend(batch_adjustment_lines)
+    if effective_solver == "pdhg_gpu_resident":
+        resident_plan = plan_gpu_pdhg_memory(
+            tuple(params.volume_voxels),
+            tuple(tigre_input.shape),
+            config.gpu_pdhg,
+            gpu_count=selected_gpu_count,
+            min_free_vram_gb=selected_gpu_min_free_gb,
+        )
+        memory_lines.extend(["", *resident_plan.report_lines()])
     memory_lines.extend(gpu_selection.warnings)
     if selected_gpu_infos:
         memory_lines.extend(
@@ -569,6 +579,144 @@ def execute_pipeline(
                 progress=log.write,
                 cancel_check=cancel_check,
             )
+        if effective_solver == "pdhg_gpu_resident":
+            from .gpu_pdhg_resident import GPUResidentPDHGReconstructor
+            from .gpu_projector import DeviceProjectorUnavailable, TigreGPUProjectorBackend
+            from .gpu_projector_matched import MatchedVoxelConeBeamProjectorBackend
+            from .gpu_projector_leap import (
+                LeapProjectorUnavailable,
+                LeapTorchConeBeamProjectorBackend,
+                require_leap_projector_adjointness,
+            )
+            from .gpu_runtime import create_gpu_runtime, runtime_report_lines
+
+            checkpoint_metrics: list[object] = []
+
+            def resident_progress(progress_event, volume=None) -> None:
+                metrics = progress_event
+                checkpoint_metrics.append(metrics)
+                if mbir_progress_callback is not None:
+                    preview_payload = volume if isinstance(volume, dict) else {}
+                    if not preview_payload and volume is not None:
+                        preview_request = mbir_preview_request_callback() if callable(mbir_preview_request_callback) else None
+                        preview_image, preview_view, preview_slice_index, preview_slice_counts = extract_preview_slice_for_gui(
+                            volume,
+                            preview_request,
+                        )
+                        preview_payload = {
+                            "preview_image": preview_image,
+                            "preview_view": preview_view,
+                            "preview_slice_index": preview_slice_index,
+                            "preview_slice_counts": preview_slice_counts,
+                        }
+                    mbir_progress_callback(
+                        {
+                            "metrics": metrics,
+                            "preview_image": preview_payload.get("preview_image"),
+                            "preview_view": preview_payload.get("preview_view"),
+                            "preview_slice_index": preview_payload.get("preview_slice_index"),
+                            "preview_slice_counts": preview_payload.get(
+                                "preview_slice_counts",
+                                preview_slice_counts_for_shape(tuple(params.volume_voxels)),
+                            ),
+                            "solver": effective_solver,
+                            "max_iterations": int(config.gpu_pdhg.max_iterations),
+                        }
+                    )
+
+            runtime = create_gpu_runtime(
+                config.gpu_pdhg.gpus,
+                min_free_vram_gb=float(config.gpu_pdhg.min_free_vram_gb),
+            )
+            log.extend(runtime_report_lines(runtime))
+            backend_name = str(config.gpu_pdhg.projector_backend or "matched_voxel").strip().lower()
+            projector_requires_adjoint_guard = False
+            if backend_name in {"matched", "matched_voxel", "tomoanchor_matched_voxel_projector", "custom_matched"}:
+                projector = MatchedVoxelConeBeamProjectorBackend(
+                    params,
+                    angles,
+                    cp=runtime.cp,
+                    logger=log.write,
+                )
+            elif backend_name in {"leap", "leap_torch", "leap_cuda"}:
+                try:
+                    projector = LeapTorchConeBeamProjectorBackend(
+                        params,
+                        angles,
+                        cp=runtime.cp,
+                        gpu_index=runtime.gpu_ids[0] if runtime.gpu_ids else 0,
+                        geometry_mode=str(config.gpu_pdhg.leap_geometry_mode),
+                        logger=log.write,
+                    )
+                    projector_requires_adjoint_guard = True
+                except LeapProjectorUnavailable as exc:
+                    raise RuntimeError(str(exc)) from exc
+            elif backend_name in {"astra", "astra_dlpack", "astra_cupy"}:
+                raise RuntimeError(
+                    "ASTRA has been removed as a production projector backend for pdhg_gpu_resident because "
+                    "its 3-D CUDA FP/BP pair failed matched-adjoint diagnostics. "
+                    "Use gpu_pdhg.projector_backend=matched_voxel."
+                )
+            elif backend_name in {"tigre", "tigre_device"}:
+                try:
+                    projector = TigreGPUProjectorBackend(
+                        params,
+                        angles,
+                        allow_hybrid_staging=bool(config.gpu_pdhg.allow_hybrid_staging),
+                    )
+                except DeviceProjectorUnavailable as exc:
+                    raise RuntimeError(str(exc)) from exc
+            else:
+                raise RuntimeError(f"Unknown GPU-resident projector backend: {config.gpu_pdhg.projector_backend}")
+            try:
+                if projector_requires_adjoint_guard:
+                    if bool(config.gpu_pdhg.require_projector_adjointness):
+                        require_leap_projector_adjointness(
+                            projector,
+                            max_relative_error=float(config.gpu_pdhg.max_adjointness_error),
+                            allow_experimental=bool(config.gpu_pdhg.allow_experimental_projector),
+                            logger=log.write,
+                            trials=int(config.gpu_pdhg.leap_adjointness_trials),
+                        )
+                    elif not bool(config.gpu_pdhg.allow_experimental_projector):
+                        raise RuntimeError(
+                            "LEAP projector adjointness guard is disabled, but "
+                            "gpu_pdhg.allow_experimental_projector is false. Enable the guard or explicitly allow "
+                            "the experimental projector for debugging."
+                        )
+                    else:
+                        log.write(
+                            "Warning: LEAP projector adjointness guard is disabled. "
+                            "The resident LEAP projector is experimental for final PDHG physics."
+                        )
+                solver = GPUResidentPDHGReconstructor(
+                    projector,
+                    config.gpu_pdhg,
+                    mbir_config=config.mbir,
+                    logger=log.write,
+                    progress_callback=resident_progress,
+                    preview_request_callback=mbir_preview_request_callback,
+                    cancel_check=cancel_check,
+                    runtime=runtime,
+                )
+                mbir_result = solver.reconstruct(tigre_input, x0=x0)
+            finally:
+                projector.close()
+            output.save_volume_outputs(folders.mbir, "mbir_final_volume", mbir_result.volume)
+            save_volume_preview(folders.mbir / "mbir_preview.png", mbir_result.volume, "TomoAnchor GPU-resident PDHG final")
+            if fdk_volume is not None:
+                save_volume_preview(
+                    folders.mbir / "mbir_minus_fdk_preview.png",
+                    mbir_result.volume - fdk_volume,
+                    "GPU PDHG minus FDK",
+                )
+            write_metrics_csv(folders.metrics / "metrics.csv", mbir_result.metrics)
+            save_metrics_plots(folders.metrics, mbir_result.metrics)
+            log.write(f"GPU-resident MBIR finished: {mbir_result.message}")
+            status = "Run completed."
+            report = _report_lines(config, preprocessing.report_lines, report_geometry_lines, memory_lines, status)
+            output.write_report(folders, report)
+            return PipelineResult(folders, tuple(tigre_input.shape), fdk_volume, mbir_result, report)
         operator = TigreConeBeamOperator(
             params,
             angles,
@@ -742,6 +890,8 @@ def _normalize_solver(value: str) -> str:
         return "admm"
     if solver in {"pdhg", "pdhg_low_memory", "low_memory", "chambolle_pock", "cp"}:
         return "pdhg_low_memory"
+    if solver in {"pdhg_gpu_resident", "gpu_resident_pdhg", "resident_pdhg", "gpu_pdhg"}:
+        return "pdhg_gpu_resident"
     if solver in {"subset_tv", "streaming_subset_tv", "os_tv", "os_tv_low_memory", "sart_tv"}:
         return "streaming_subset_tv"
     raise ValueError(f"Unknown MBIR solver: {value}")

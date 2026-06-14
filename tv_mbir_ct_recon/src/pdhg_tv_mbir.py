@@ -57,6 +57,7 @@ class PDHGTVMBIRReconstructor:
         dual_dtype = _dual_dtype(cfg.pdhg_dual_dtype)
         chunk_slices = max(1, int(cfg.pdhg_chunk_slices))
         x_bar = x.copy()
+        x_old = np.empty_like(x)
         data_dual = np.zeros(self.operator.projection_shape, dtype=np.float32)
         tv_dual = tuple(np.zeros(x.shape, dtype=dual_dtype) for _ in range(3))
         metrics: list[ADMMIterationMetrics] = []
@@ -85,7 +86,6 @@ class PDHGTVMBIRReconstructor:
                 chunk_slices=chunk_slices,
             )
 
-            x_old = x_bar
             np.copyto(x_old, x)
             primal_gradient = self.operator.backproject(data_dual)
             _add_gradient_adjoint_from_dual_inplace(primal_gradient, tv_dual, chunk_slices=chunk_slices)
@@ -283,3 +283,7 @@ def _relative_norm_from_delta(delta: np.ndarray, reference: np.ndarray) -> float
     delta_norm = float(np.sqrt(delta_sum))
     reference_norm = float(np.sqrt(reference_sum))
     return delta_norm / max(reference_norm, 1e-12)
+
+
+def _arrays_share_storage(a: np.ndarray, b: np.ndarray) -> bool:
+    return bool(np.shares_memory(a, b))

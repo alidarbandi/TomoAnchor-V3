@@ -1,0 +1,46 @@
+input:
+  projection_folder: ""
+  flat_folder: ""
+  dark_folder: ""
+  metadata_path: ""
+  output_folder: "output"
+
+mbir:
+  solver: "pdhg_gpu_resident"
+  lambda_tv: 0.001
+  tv_epsilon: 1.0e-8
+  positivity: true
+
+gpu:
+  use_gpu: true
+  gpu_selector: "auto"
+
+gpu_pdhg:
+  enabled: true
+  solver_name: "pdhg_gpu_resident"
+  max_iterations: 50
+  batch_views: "auto"
+  tv_dual_dtype: "float16"
+  primal_dtype: "float32"
+  projection_dtype: "float32"
+  data_dual_dtype: "float32"
+  step_safety: 0.95
+  power_iterations: 5
+  checkpoint_every: 25
+  preview_every: 10
+  metrics_every: 1
+  gpus: "auto"
+  require_true_residency: true
+  allow_hybrid_staging: false
+  exact_full_data: true
+  ordered_subset_mode: false
+  nccl_enabled: true
+  memory_safety_fraction: 0.70
+  min_free_vram_gb: 2.0
+  cluster_mode: true
+  projector_backend: "matched_voxel"
+  leap_geometry_mode: "modular"
+  leap_adjointness_trials: 3
+  require_projector_adjointness: true
+  max_adjointness_error: 1.0e-2
+  allow_experimental_projector: false

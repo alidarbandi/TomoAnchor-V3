@@ -4,12 +4,16 @@ pandas
 tifffile
 matplotlib
 PyYAML
-PySide6
+PyQt5
 scikit-image
 pytest
 
-# Optional GPU TV operations:
+# Required for solver=pdhg_gpu_resident:
 # cupy-cuda12x
+#
+# Optional experimental LEAP projector backend:
+# torch with CUDA support
+# LLNL LEAP with leapctype/leaptorch CUDA support
 
 # CERN/TIGRE is not the unrelated PyPI package named "tigre".
 # Install with conda where possible:

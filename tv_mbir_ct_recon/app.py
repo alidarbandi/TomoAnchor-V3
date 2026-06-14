@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -70,6 +71,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--run-mbir-lite", action="store_true", help="Run prior-anchored MBIR-lite from existing fast outputs")
     parser.add_argument("--run-fast-qc", action="store_true", help="Create the fast reconstruction QC report from existing outputs")
     parser.add_argument("--fast-run-folder", type=str, help="Existing run folder to resume for stage-only fast commands")
+    parser.add_argument("--solver", type=str, help="Override MBIR solver, e.g. pdhg_gpu_resident")
+    parser.add_argument("--gpus", type=str, help="Override GPU selection, e.g. auto, single, or 0,1")
+    parser.add_argument("--batch-views", type=str, help="Override GPU-resident projection batch views or 'auto'")
+    parser.add_argument("--tv-dual-dtype", type=str, choices=["float16", "float32"], help="Override GPU-resident TV dual dtype")
+    parser.add_argument("--checkpoint-every", type=int, help="GPU-resident checkpoint interval")
+    parser.add_argument("--preview-every", type=int, help="GPU-resident preview interval")
+    parser.add_argument("--cluster-mode", action="store_true", help="Run CLI MBIR in headless cluster mode")
     parser.add_argument("--self-test", action="store_true", help="Run lightweight non-GUI checks")
     return parser.parse_args(argv)
 
@@ -79,7 +87,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.self_test:
         return run_self_test()
     fast_requested = bool(args.run_fast or args.run_fdk_sweep or args.make_prior or args.run_mbir_lite or args.run_fast_qc)
-    if args.gui or not (args.config or args.preprocess_only or args.run_fdk or args.run_mbir or fast_requested):
+    if args.gui or not (args.config or args.preprocess_only or args.run_fdk or args.run_mbir or args.cluster_mode or fast_requested):
+        _prepare_visible_gui_environment()
         try:
             from src.gui.main_window import run_app
         except ImportError as exc:
@@ -90,6 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         print("--config is required for command-line reconstruction.", file=sys.stderr)
         return 2
     config = load_config(args.config)
+    _apply_cli_overrides(config, args)
     if fast_requested:
         result = execute_fast_pipeline(
             config,
@@ -111,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     result = execute_pipeline(
         config,
         run_fdk=args.run_fdk,
-        run_mbir=args.run_mbir,
+        run_mbir=bool(args.run_mbir or args.cluster_mode),
         preprocess_only=args.preprocess_only,
     )
     print(f"Run folder: {result.run_folders.root}")
@@ -119,6 +129,35 @@ def main(argv: list[str] | None = None) -> int:
     if result.mbir_result is not None:
         print(f"MBIR status: {result.mbir_result.message}")
     return 0
+
+
+def _apply_cli_overrides(config: AppConfig, args: argparse.Namespace) -> None:
+    if args.solver:
+        config.mbir.solver = str(args.solver)
+        if str(args.solver).strip().lower() in {"pdhg_gpu_resident", "gpu_resident_pdhg", "resident_pdhg", "gpu_pdhg"}:
+            config.gpu_pdhg.enabled = True
+    if args.gpus:
+        config.gpu.gpu_selector = str(args.gpus)
+        config.gpu_pdhg.gpus = str(args.gpus)
+    if args.batch_views:
+        text = str(args.batch_views).strip()
+        config.gpu_pdhg.batch_views = "auto" if text.lower() == "auto" else int(text)
+    if args.tv_dual_dtype:
+        config.gpu_pdhg.tv_dual_dtype = str(args.tv_dual_dtype)
+        config.mbir.pdhg_dual_dtype = str(args.tv_dual_dtype)
+    if args.checkpoint_every is not None:
+        config.gpu_pdhg.checkpoint_every = max(1, int(args.checkpoint_every))
+    if args.preview_every is not None:
+        config.gpu_pdhg.preview_every = max(1, int(args.preview_every))
+    if args.cluster_mode:
+        config.gpu_pdhg.cluster_mode = True
+
+
+def _prepare_visible_gui_environment() -> None:
+    if os.environ.get("TOMOANCHOR_ALLOW_OFFSCREEN_GUI", "").strip().lower() in {"1", "true", "yes"}:
+        return
+    if os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen":
+        os.environ.pop("QT_QPA_PLATFORM", None)
 
 
 if __name__ == "__main__":

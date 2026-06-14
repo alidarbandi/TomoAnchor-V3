@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import os
+
 import numpy as np
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
 
 from typing import Callable, Sequence
@@ -17,6 +18,27 @@ from .style import (
     style_canvas,
     style_figure,
 )
+
+
+class _FallbackFigureCanvas(QWidget):
+    def __init__(self, figure: Figure) -> None:
+        super().__init__()
+        self.figure = figure
+
+    def draw_idle(self) -> None:
+        return None
+
+    def mpl_connect(self, _event_name: str, _callback) -> int:
+        return 0
+
+
+if os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen":
+    FigureCanvas = _FallbackFigureCanvas
+else:
+    try:
+        from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
+    except Exception:  # pragma: no cover - depends on local Qt/matplotlib binary compatibility
+        FigureCanvas = _FallbackFigureCanvas
 
 
 class VolumePreviewWidget(QWidget):

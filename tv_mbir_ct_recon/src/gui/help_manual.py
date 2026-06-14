@@ -155,7 +155,8 @@ the new fast anchor-guided workflow, the warning dialogs, convergence graphs, tr
 <div class="note">
 Suggested starting point for most data: use flat correction, use dark correction if you have dark images, keep Negative log on,
 keep Clip transmission on, keep Set negative attenuation to zero on, validate metadata before changing geometry, run FDK first,
-then run MBIR with Solver set to auto and Memory mode set to auto.
+then run MBIR with Solver set to pdhg_gpu_resident for the new resident GPU workflow. If you deliberately want the older
+TIGRE/ADMM workflow, select auto or admm and keep Memory mode set to auto.
 For sparse or low-exposure scans with a separate high-exposure anchor set, use the Fast anchor-guided reconstruction panel:
 start with Run Fast, 5 MBIR-lite sweeps, lowres FDK factor 2, tune anchors 6, QC anchors 6, and keep QC anchors held out.
 </div>
@@ -168,6 +169,7 @@ start with Run Fast, 5 MBIR-lite sweeps, lowres FDK factor 2, tune anchors 6, QC
   <li><a href="#make-prior-guide">Make Prior guide</a></li>
   <li><a href="#tabs">Right-side tabs</a></li>
   <li><a href="#solvers">Solver selection guide</a></li>
+  <li><a href="#gpu-resident-pdhg">GPU-resident PDHG workflow</a></li>
   <li><a href="#memory">Memory mode guide</a></li>
   <li><a href="#warnings">Run warnings and how to respond</a></li>
   <li><a href="#convergence">Metrics and convergence</a></li>
@@ -660,6 +662,11 @@ stretched, doubled, or displaced reconstructions.
 <table>
 <tr><th>Field</th><th>What it does</th><th>Guidance</th></tr>
 <tr>
+<td>Solver</td>
+<td>Selects the MBIR algorithm. The GUI now defaults to <code>pdhg_gpu_resident</code>.</td>
+<td>The solver choice controls which settings are visible. GPU-resident PDHG hides legacy ADMM/CG and TIGRE memory controls because they are not used by that pathway.</td>
+</tr>
+<tr>
 <td>lambda TV</td>
 <td>TV regularization weight. Larger values enforce smoother volumes and stronger edge-preserving denoising.</td>
 <td>Default 0.001. Increase if noisy or streaky; decrease if edges are oversmoothed or fine features disappear.</td>
@@ -667,27 +674,27 @@ stretched, doubled, or displaced reconstructions.
 <tr>
 <td>rho</td>
 <td>ADMM penalty parameter coupling the image gradient and TV shrinkage variables.</td>
-<td>Mainly affects ADMM/CG speed and balance, not the final objective. Default 0.05. If ADMM residuals are unbalanced, adjust cautiously.</td>
+<td>ADMM only. Hidden for GPU-resident PDHG. Default 0.05. If ADMM residuals are unbalanced, adjust cautiously.</td>
 </tr>
 <tr>
 <td>ADMM iterations</td>
-<td>Maximum outer MBIR iterations. This is also used as the iteration limit for PDHG and Subset-TV.</td>
-<td>Use 5-10 for tests, 20-50 for production starts, more only if metrics still improve.</td>
+<td>Maximum outer iterations for ADMM and legacy low-memory solvers. The label changes to PDHG or Subset-TV iterations when those solvers are selected.</td>
+<td>Hidden for GPU-resident PDHG, which uses GPU PDHG iterations instead. Use 5-10 for tests, 20-50 for production starts, more only if metrics still improve.</td>
 </tr>
 <tr>
 <td>Inner CG iterations</td>
 <td>Maximum conjugate-gradient iterations inside each ADMM iteration.</td>
-<td>ADMM only. Increase if CG residual stays high and objective does not improve; reduce for faster rough tests.</td>
+<td>ADMM only. Hidden for GPU-resident PDHG, pdhg_low_memory, and streaming_subset_tv.</td>
 </tr>
 <tr>
 <td>Primal tolerance</td>
 <td>ADMM stopping threshold for the gradient-splitting consistency residual.</td>
-<td>ADMM only. Default 1e-4. Lower is stricter and slower.</td>
+<td>ADMM only. Hidden for GPU-resident PDHG. Default 1e-4. Lower is stricter and slower.</td>
 </tr>
 <tr>
 <td>Dual tolerance</td>
 <td>ADMM stopping threshold for dual residual.</td>
-<td>ADMM only. Default 1e-4. Use together with primal tolerance.</td>
+<td>ADMM only. Hidden for GPU-resident PDHG. Default 1e-4. Use together with primal tolerance.</td>
 </tr>
 <tr>
 <td>Relative x-change tol.</td>
@@ -697,7 +704,7 @@ stretched, doubled, or displaced reconstructions.
 <tr>
 <td>CG tolerance</td>
 <td>Relative residual target for inner CG solves.</td>
-<td>ADMM only. Lower values solve each ADMM subproblem more accurately but take longer.</td>
+<td>ADMM only. Hidden for GPU-resident PDHG. Lower values solve each ADMM subproblem more accurately but take longer.</td>
 </tr>
 <tr>
 <td>Positivity</td>
@@ -708,11 +715,6 @@ stretched, doubled, or displaced reconstructions.
 <td>TV epsilon</td>
 <td>Small smoothing value inside isotropic TV norm.</td>
 <td>Default 1e-8. Increase only if numerical instability appears in TV updates.</td>
-</tr>
-<tr>
-<td>Solver</td>
-<td>Chooses auto, admm, pdhg_low_memory, or streaming_subset_tv.</td>
-<td>See the solver guide below. Recommended default is auto.</td>
 </tr>
 <tr>
 <td>MBIR extra binning Y, MBIR extra binning X</td>
@@ -727,22 +729,22 @@ stretched, doubled, or displaced reconstructions.
 <tr>
 <td>Memory mode</td>
 <td>Chooses how TIGRE projection/backprojection operations are scheduled.</td>
-<td>See the memory guide below. Recommended default is auto.</td>
+<td>Legacy TIGRE MBIR only. Hidden for GPU-resident PDHG, which always writes <code>memory_mode=auto</code> and uses GPU PDHG batch views instead.</td>
 </tr>
 <tr>
 <td>Projection batch size</td>
 <td>Number of projection views processed per TIGRE batch in projection_streaming and ordered_subsets modes.</td>
-<td>Default 64. Use the largest value that fits GPU memory. The app may cap or reduce it automatically for safety.</td>
+<td>Legacy TIGRE MBIR only. Hidden for GPU-resident PDHG. Default 64. Use the largest value that fits GPU memory.</td>
 </tr>
 <tr>
 <td>Ordered subsets</td>
 <td>Number of interleaved projection subsets used by ordered_subsets memory mode.</td>
-<td>Use values like 2, 4, or 8 for experiments. More subsets can speed early changes but makes each iteration less exact.</td>
+<td>ADMM ordered_subsets mode only. Hidden for GPU-resident PDHG and hidden unless Memory mode is ordered_subsets.</td>
 </tr>
 <tr>
 <td>PDHG TV dual dtype</td>
 <td>Storage dtype for PDHG TV dual arrays: float16 or float32.</td>
-<td>float16 saves RAM and is the default. Use float32 if you have enough RAM and suspect precision-related instability.</td>
+<td>Visible for GPU-resident PDHG, legacy pdhg_low_memory, and auto. float16 saves memory and is the default.</td>
 </tr>
 <tr>
 <td>Subset-TV step safety</td>
@@ -750,14 +752,59 @@ stretched, doubled, or displaced reconstructions.
 <td>Default 0.7. Lower it if objective or previews oscillate; raise only cautiously if convergence is very slow and stable.</td>
 </tr>
 <tr>
+<td>GPU PDHG iterations</td>
+<td>Maximum iterations for the GPU-resident PDHG solver.</td>
+<td>GPU-resident PDHG only. Start with 50 for a first run, 80-150 if metrics and previews still improve.</td>
+</tr>
+<tr>
+<td>GPU PDHG batch views</td>
+<td>Number of projection views processed per resident GPU batch.</td>
+<td>GPU-resident PDHG only. Use auto first. For 24 GB GPUs, 16 or 32 are common manual starting values.</td>
+</tr>
+<tr>
+<td>GPU PDHG step safety</td>
+<td>Multiplier applied to the estimated PDHG primal and dual step sizes.</td>
+<td>GPU-resident PDHG only. Default 0.95. Lower to 0.7-0.9 if objective, TV, or relative change oscillate.</td>
+</tr>
+<tr>
+<td>GPU PDHG power iterations</td>
+<td>Startup iterations used to estimate the operator norm for stable PDHG steps.</td>
+<td>GPU-resident PDHG only. Default 5. Increase to 8-10 if the step estimate seems unstable.</td>
+</tr>
+<tr>
+<td>GPU PDHG checkpoint every</td>
+<td>Iteration interval for saving the current resident PDHG volume checkpoint.</td>
+<td>GPU-resident PDHG only. Default 25 in config; the GUI value can be lowered for long risky runs.</td>
+</tr>
+<tr>
+<td>GPU PDHG preview every</td>
+<td>Iteration interval for copying only the requested preview slice back to the GUI.</td>
+<td>GPU-resident PDHG only. Default 10 in config. Use 3-10 while tuning; larger values reduce display overhead.</td>
+</tr>
+<tr>
+<td>GPU PDHG memory safety</td>
+<td>Fraction of free VRAM the memory planner is allowed to budget.</td>
+<td>GPU-resident PDHG only. Default 0.70. Lower is safer; raise only on a dedicated GPU with known headroom.</td>
+</tr>
+<tr>
+<td>Require true GPU residency</td>
+<td>Rejects projector backends that would stage full solver arrays through CPU memory.</td>
+<td>GPU-resident PDHG only. Keep on for production so the solver does not silently become a host-staged path.</td>
+</tr>
+<tr>
+<td>Use NCCL for multi-GPU</td>
+<td>Uses GPU-side collectives for multi-GPU resident gradient reduction.</td>
+<td>GPU-resident PDHG only. Keep on for Linux multi-GPU runs with NCCL. Single-GPU Windows runs do not need NCCL.</td>
+</tr>
+<tr>
 <td>Use TIGRE GPU acceleration</td>
 <td>Enables TIGRE GPU projection/backprojection and FDK.</td>
-<td>Recommended on. CPU fallback is mainly for diagnostics and may be very slow or unavailable for realistic sizes.</td>
+<td>Recommended on for FDK and legacy TIGRE MBIR. GPU-resident PDHG uses its selected resident projector backend for the solve, while FDK initialization may still use TIGRE.</td>
 </tr>
 <tr>
 <td>GPU selection</td>
 <td>Controls selected GPU IDs. Use auto, all, single, or a comma-separated list such as 0,1.</td>
-<td>auto is recommended. Use all for multi-GPU distributed mode. Use a specific list to avoid a busy GPU.</td>
+<td>auto is recommended for one-GPU runs. Use all or 0,1 only when the selected solver supports the multi-GPU mode you want. Use a specific list to avoid a busy GPU.</td>
 </tr>
 <tr>
 <td>Primary GPU ID</td>
@@ -1270,18 +1317,18 @@ output/run_YYYYMMDD_HHMMSS/fast_recon/
 </tr>
 <tr>
 <td>Run MBIR</td>
-<td>Runs preprocessing, initialization, and TV-MBIR with the selected solver and memory mode.</td>
-<td>Use after FDK looks good. Read any warning dialog carefully before continuing.</td>
+<td>Runs preprocessing, initialization, and TV-MBIR with the selected solver. Legacy TIGRE solvers also use the selected Memory mode.</td>
+<td>Use after FDK looks good. Read the memory preflight dialog carefully before continuing, especially for GPU-resident PDHG.</td>
 </tr>
 <tr>
 <td>Cancel</td>
 <td>Requests cancellation. The current operation stops at the next safe cancellation checkpoint.</td>
-<td>Cancellation is cooperative; a TIGRE call may need to finish its current batch first.</td>
+<td>Cancellation is cooperative; a TIGRE call, CUDA projector call, or solver batch may need to finish first.</td>
 </tr>
 <tr>
 <td>Estimate Memory</td>
-<td>Calculates a fresh MBIR-lite RAM and GPU-memory estimate from the current detector, volume, projection count, batch size, subset count, anchor split, and GPU selection.</td>
-<td>Use before Run Fast or Run MBIR-lite. Adjust MBIR-lite batch size, subsets, volume size, or GPU selection, then press it again to recalculate.</td>
+<td>Calculates a fresh memory overview for standard MBIR and MBIR-lite. For <code>pdhg_gpu_resident</code>, the standard MBIR section includes the resident PDHG memory plan.</td>
+<td>Use before Run MBIR, Run Fast, or Run MBIR-lite. Adjust GPU PDHG batch views, legacy projection batch size, MBIR-lite batch/subsets, volume size, or GPU selection, then press it again.</td>
 </tr>
 <tr>
 <td>Preload Existing Results</td>
@@ -1311,7 +1358,7 @@ output/run_YYYYMMDD_HHMMSS/fast_recon/
 <tr>
 <td>Progress / Log</td>
 <td>Live MBIR progress labels, a progress bar, and detailed text log.</td>
-<td>Watch current iteration, CG progress, elapsed/ETA, objective, data residual, relative change, and detailed pipeline messages.</td>
+<td>Watch current iteration, solver status, elapsed/ETA, objective, data residual, relative change, and detailed pipeline messages. CG progress appears only for ADMM.</td>
 </tr>
 <tr>
 <td>Device Monitor</td>
@@ -1365,9 +1412,15 @@ output/run_YYYYMMDD_HHMMSS/fast_recon/
 <table>
 <tr><th>Solver</th><th>What it does</th><th>When to choose it</th><th>Parameters to tune</th></tr>
 <tr>
+<td>pdhg_gpu_resident</td>
+<td>Runs exact full-data PDHG while keeping the volume, dual variables, projection data duals, gradients, and projection buffers on the GPU during the solver loop.</td>
+<td>Current default for new GUI configs. Choose it when CuPy/CUDA and the resident matched voxel projector are available and you want the new GPU-resident pathway.</td>
+<td>lambda TV, GPU PDHG iterations, batch views, TV dual dtype, step safety, power iterations, checkpoint/preview intervals, memory safety, GPU selection.</td>
+</tr>
+<tr>
 <td>auto</td>
 <td>Starts from ADMM/CG when memory is safe. If ADMM arrays exceed RAM budget or available RAM is too low, it selects pdhg_low_memory. If PDHG is still too large, it selects streaming_subset_tv.</td>
-<td>Recommended default. It protects large 1024-cubed style runs from obvious memory failures.</td>
+<td>Legacy TIGRE solver selector. Use when you want the older TIGRE/ADMM or legacy low-memory solver stack.</td>
 <td>lambda TV, ADMM iterations, relative x-change tolerance, memory mode, projection batch size. The app reports the effective solver in warnings and logs.</td>
 </tr>
 <tr>
@@ -1399,11 +1452,152 @@ output/run_YYYYMMDD_HHMMSS/fast_recon/
 <h3 id="choosing-solver">How to Choose a Solver for Your Dataset</h3>
 <ol>
 <li>Run FDK first. If FDK is wrong, MBIR will refine the wrong geometry.</li>
-<li>For first MBIR, keep Solver on auto. Read the warning dialog to see the effective solver.</li>
-<li>If the warning says ADMM fits comfortably, ADMM is a good production choice.</li>
-<li>If ADMM is too large, use auto or pdhg_low_memory. Keep PDHG dual dtype at float16 for large volumes.</li>
-<li>If PDHG is still too large or available RAM is low, use streaming_subset_tv and reduce projection batch size.</li>
+<li>For the new V2 pathway, start with Solver pdhg_gpu_resident and GPU PDHG batch views auto. Read the memory preflight dialog.</li>
+<li>If the resident projector or CuPy/CUDA is unavailable, use auto or admm to run the legacy TIGRE solver stack.</li>
+<li>If legacy ADMM fits comfortably, ADMM remains usable and safe for smaller or moderate datasets.</li>
+<li>If legacy ADMM is too large, use auto or pdhg_low_memory. Keep PDHG dual dtype at float16 for large volumes.</li>
+<li>If legacy PDHG is still too large or available RAM is low, use streaming_subset_tv and reduce projection batch size.</li>
 <li>For quick parameter tuning, use MBIR extra binning or Use every Nth projection before committing to full resolution.</li>
+</ol>
+
+<h2 id="gpu-resident-pdhg">GPU-Resident PDHG Workflow</h2>
+<p>
+<code>pdhg_gpu_resident</code> is the second-generation TomoAnchor MBIR path. It is designed to keep the main solver state on
+the selected NVIDIA GPU instead of repeatedly staging full solver arrays through CPU memory. The solver uses exact full-data
+batching: each iteration processes all projection views in batches, accumulates the full data gradient, updates the TV duals,
+then updates the volume. It does not update the volume inside individual projection batches.
+</p>
+<p>
+In this mode, the legacy ADMM/CG controls, legacy Memory mode, Projection batch size, and Ordered subsets controls are hidden
+because they do not drive the resident solver loop. The GUI writes <code>mbir.solver=pdhg_gpu_resident</code>,
+<code>gpu_pdhg.enabled=true</code>, and <code>mbir.memory_mode=auto</code>. GPU-resident memory is controlled by GPU PDHG batch
+views and GPU PDHG memory safety.
+</p>
+<div class="note">
+Production default: use <code>gpu_pdhg.projector_backend=matched_voxel</code>. ASTRA was removed from the production
+resident backend list after failing strict matched-adjoint checks. LEAP can remain available for experiments, but final
+scientific runs should use only a backend that passes the adjointness guard.
+</div>
+<div class="warn">
+True resident mode is intentionally strict. If a projector backend would copy full solver arrays to NumPy on the CPU,
+TomoAnchor refuses to call it under the <code>pdhg_gpu_resident</code> name instead of pretending the run is resident.
+</div>
+
+<h3 id="gpu-resident-parameters">GPU-Resident PDHG Parameters</h3>
+<table>
+<tr><th>Parameter</th><th>What it controls</th><th>Range or valid values</th><th>Suggested initial value</th></tr>
+<tr>
+<td>Solver</td>
+<td>Selects the GPU-resident PDHG solver path.</td>
+<td><code>pdhg_gpu_resident</code>, <code>auto</code>, <code>admm</code>, <code>pdhg_low_memory</code>, <code>streaming_subset_tv</code>.</td>
+<td><code>pdhg_gpu_resident</code> for the V2 resident workflow.</td>
+</tr>
+<tr>
+<td>lambda TV</td>
+<td>Regularization strength. Higher values reduce noise and streaks but can smooth edges and small structures.</td>
+<td>Positive float. Practical first sweep: 1e-4 to 5e-3.</td>
+<td>Start at 0.001. If the result is too smooth, try 5e-4 or 2e-4. If noisy, try 0.002.</td>
+</tr>
+<tr>
+<td>Relative x-change tol.</td>
+<td>Early stopping threshold based on relative volume change between iterations.</td>
+<td>1e-12 to 1.0 in the GUI.</td>
+<td>1e-5. Lower if you want more iterations before early stop; higher for quick tests.</td>
+</tr>
+<tr>
+<td>Positivity</td>
+<td>Clamps attenuation values to nonnegative after each primal update.</td>
+<td>On or off.</td>
+<td>On for normal absorption CT.</td>
+</tr>
+<tr>
+<td>TV epsilon</td>
+<td>Small smoothing value used in the isotropic TV norm.</td>
+<td>0.0 to 1.0 in the GUI. Practical values are usually tiny.</td>
+<td>1e-8. Change only for numerical experiments.</td>
+</tr>
+<tr>
+<td>PDHG TV dual dtype</td>
+<td>Storage type for the three resident TV dual arrays.</td>
+<td><code>float16</code> or <code>float32</code>.</td>
+<td><code>float16</code> for 24 GB GPUs and large volumes. Use <code>float32</code> when VRAM is ample or precision is suspect.</td>
+</tr>
+<tr>
+<td>GPU PDHG iterations</td>
+<td>Maximum number of resident PDHG iterations.</td>
+<td>1 to 100000 in the GUI.</td>
+<td>50 for a first production-style run. Use 80-150 if metrics and previews still improve.</td>
+</tr>
+<tr>
+<td>GPU PDHG batch views</td>
+<td>Projection views processed per GPU batch during exact full-data iterations.</td>
+<td><code>auto</code> or a positive integer.</td>
+<td><code>auto</code> first. On 24 GB RTX A5000-class GPUs, manual 16 or 32 is a conservative starting range.</td>
+</tr>
+<tr>
+<td>GPU PDHG step safety</td>
+<td>Safety multiplier for automatically estimated primal and dual step sizes.</td>
+<td>1e-6 to 1.0 in the GUI.</td>
+<td>0.95 if stable. Use 0.7-0.9 if objective, TV term, or relative change oscillates.</td>
+</tr>
+<tr>
+<td>GPU PDHG power iterations</td>
+<td>Number of startup power iterations used to estimate the operator norm.</td>
+<td>1 to 1000 in the GUI.</td>
+<td>5. Increase to 8-10 if the first iterations look unstable; reduce only for quick debug runs.</td>
+</tr>
+<tr>
+<td>GPU PDHG checkpoint every</td>
+<td>How often the current resident volume is copied out and saved as a checkpoint.</td>
+<td>1 to 100000 in the GUI.</td>
+<td>25 for normal runs. Use 5-10 while tuning or when long runs are at risk of interruption.</td>
+</tr>
+<tr>
+<td>GPU PDHG preview every</td>
+<td>How often the requested MBIR preview slice is copied from GPU to the GUI.</td>
+<td>1 to 100000 in the GUI.</td>
+<td>10 for normal runs. Use 3-5 while tuning; use larger values to reduce UI overhead.</td>
+</tr>
+<tr>
+<td>GPU PDHG memory safety</td>
+<td>Fraction of currently free VRAM allowed in the resident memory plan.</td>
+<td>0.05 to 0.95 in the GUI.</td>
+<td>0.70. Lower to 0.60 on shared or fragmented GPUs. Raise only on a dedicated GPU with headroom.</td>
+</tr>
+<tr>
+<td>Require true GPU residency</td>
+<td>Prevents full-volume CPU-staged projector paths from running under the resident solver name.</td>
+<td>On or off.</td>
+<td>On. Turn off only for explicit developer experiments, not production reconstruction.</td>
+</tr>
+<tr>
+<td>Use NCCL for multi-GPU</td>
+<td>Enables GPU-side collective reduction for multi-GPU resident gradients.</td>
+<td>On or off.</td>
+<td>On for Linux multi-GPU runs with NCCL available. Single-GPU Windows runs can leave it on harmlessly.</td>
+</tr>
+<tr>
+<td>GPU selection</td>
+<td>Selects which CUDA device IDs are visible to the run.</td>
+<td><code>auto</code>, <code>all</code>, <code>single</code>, or comma-separated IDs such as <code>0,1</code>.</td>
+<td><code>auto</code> for one GPU. Use <code>0,1</code> or <code>all</code> only when multi-GPU resident support and NCCL are available.</td>
+</tr>
+<tr>
+<td>Primary GPU ID</td>
+<td>Fallback single GPU ID used by the GUI selection helpers.</td>
+<td>0 to 32 in the GUI.</td>
+<td>0 unless you need to avoid a busy GPU.</td>
+</tr>
+</table>
+
+<h3 id="gpu-resident-runbook">Recommended GPU-Resident Runbook</h3>
+<ol>
+<li>Run FDK first and confirm orientation, center, detector flips, and geometry look correct.</li>
+<li>Open MBIR solver, choose <code>pdhg_gpu_resident</code>, keep batch views <code>auto</code>, TV dual dtype <code>float16</code>, and memory safety 0.70.</li>
+<li>For a quick check, use MBIR extra binning or projection stride, 20-50 GPU PDHG iterations, and preview every 3-10 iterations.</li>
+<li>If the image is too smooth, lower lambda TV before increasing iterations. If it is noisy, raise lambda TV or run more iterations.</li>
+<li>If CUDA allocation fails, reduce GPU PDHG batch views first: try auto, 32, 16, 8, then 4. Also reduce volume size or close other GPU applications.</li>
+<li>For final runs, save the config and inspect Metrics, MBIR Preview, Device Monitor, and the memory report written in the run folder.</li>
 </ol>
 
 <h2 id="memory">Memory Mode Guide</h2>
@@ -1422,7 +1616,7 @@ output/run_YYYYMMDD_HHMMSS/fast_recon/
 <tr>
 <td>distributed_full_data</td>
 <td>Splits exact full-data TIGRE operations across multiple selected GPUs using shared CPU buffers.</td>
-<td>Use on multi-GPU workstations when you want exact full-data ADMM/PDHG operations and have enough host RAM. Falls back when fewer than two GPUs or not enough RAM are available.</td>
+<td>Legacy TIGRE mode. Use on multi-GPU workstations when you want exact full-data legacy ADMM/PDHG operations and have enough host RAM. Falls back when fewer than two GPUs or not enough RAM are available.</td>
 </tr>
 <tr>
 <td>projection_streaming</td>
@@ -1432,13 +1626,18 @@ output/run_YYYYMMDD_HHMMSS/fast_recon/
 <tr>
 <td>ordered_subsets</td>
 <td>Uses one interleaved subset of projections per ADMM iteration and scales the subset contribution toward the full data term.</td>
-<td>Experimental acceleration/memory option for ADMM. It can be noisier per iteration. PDHG and Subset-TV use projection_streaming internally instead.</td>
+<td>Experimental acceleration/memory option for ADMM. It can be noisier per iteration. Legacy pdhg_low_memory and streaming_subset_tv use projection_streaming internally instead.</td>
 </tr>
 </table>
 <p>
-Projection batch size is the most practical memory knob. If a CUDA allocation fails, reduce it. If GPU utilization is low and VRAM has headroom,
-increase it. Batch size 1 is safest but can be slow.
+For legacy TIGRE solvers, Projection batch size is the most practical memory knob. If a CUDA allocation fails, reduce it.
+If GPU utilization is low and VRAM has headroom, increase it. Batch size 1 is safest but can be slow.
 </p>
+<div class="note">
+For <code>pdhg_gpu_resident</code>, the legacy Memory mode menu is hidden and left at <code>auto</code> in the saved config.
+Resident memory is estimated from GPU PDHG batch views, TV dual dtype, volume size, projection shape, selected GPUs, and GPU PDHG memory safety.
+Use the Memory Estimate button before Run MBIR to see the resident memory plan.
+</div>
 
 <h2 id="warnings">Run Warnings and How to Respond</h2>
 <p>When Run MBIR is pressed, the app estimates projection memory, volume memory, CPU working arrays, GPU working set, selected GPUs, and effective solver/memory mode.</p>
@@ -1455,14 +1654,39 @@ increase it. Batch size 1 is safest but can be slow.
 <td>Set all reconstruction voxel counts to positive values.</td>
 </tr>
 <tr>
+<td>GPU-resident PDHG preflight</td>
+<td>The selected solver is <code>pdhg_gpu_resident</code>, so the dialog shows the resident memory plan instead of legacy ADMM/CG memory arrays.</td>
+<td>Review per-GPU resident requirement, batch views, TV dual dtype, and memory safety budget. Continue if the estimate is within limits.</td>
+</tr>
+<tr>
+<td>Resident PDHG estimate is within the configured memory limits</td>
+<td>The memory planner did not find a critical VRAM problem, but Run MBIR still asks for confirmation.</td>
+<td>Continue if the selected GPU is dedicated enough for the run. If other GPU apps are active, cancel and free VRAM first.</td>
+</tr>
+<tr>
+<td>Estimated GPU-resident PDHG arrays exceed this GPU's total VRAM</td>
+<td>The persistent resident arrays and transient batch buffers cannot fit on the selected GPU.</td>
+<td>The run is blocked. Reduce volume size, crop, lower GPU PDHG batch views, or use a larger GPU.</td>
+</tr>
+<tr>
+<td>Estimated GPU-resident PDHG arrays exceed the configured memory safety budget</td>
+<td>The run may fit physically, but it exceeds the safety fraction of currently free VRAM.</td>
+<td>Lower GPU PDHG batch views, keep TV dual dtype float16, free VRAM, or reduce GPU PDHG memory safety only if you accept less headroom.</td>
+</tr>
+<tr>
+<td>Estimated GPU-resident PDHG arrays are close to currently free VRAM</td>
+<td>The run is near the free-memory limit and may fail if another process allocates GPU memory.</td>
+<td>Close other GPU applications or lower GPU PDHG batch views before starting.</td>
+</tr>
+<tr>
 <td>Large MBIR memory request</td>
 <td>The requested run is risky but not automatically blocked.</td>
-<td>Read the estimates. Cancel if unsure. First fixes: Solver auto, projection_streaming, smaller batch, fewer voxels, crop, debug binning, projection stride, or existing_fdk.</td>
+<td>Read the estimates. For resident PDHG, first reduce GPU PDHG batch views or volume size. For legacy TIGRE solvers, first fixes are Solver auto, projection_streaming, smaller batch, fewer voxels, crop, debug binning, projection stride, or existing_fdk.</td>
 </tr>
 <tr>
 <td>MBIR memory request cannot run safely</td>
 <td>A critical memory estimate says the run is likely to exceed safe RAM/GPU limits.</td>
-<td>The run is blocked. Reduce volume/projection count, use streaming_subset_tv, close memory-heavy applications, or use a larger machine.</td>
+<td>The run is blocked. For resident PDHG, reduce volume size, lower GPU PDHG batch views, or use a larger GPU. For legacy solvers, reduce volume/projection count, use streaming_subset_tv, close memory-heavy applications, or use a larger machine.</td>
 </tr>
 <tr>
 <td>Auto solver will use low-memory PDHG</td>
@@ -1538,7 +1762,12 @@ increase it. Batch size 1 is safest but can be slow.
 
 <h2 id="convergence">Metrics and Convergence</h2>
 <h3 id="metric-graphs">MBIR Metrics Graphs</h3>
-<p>The Metrics tab shows six graphs during MBIR. Log-scaled plots are expected to trend downward or flatten.</p>
+<p>The Metrics tab shows core MBIR graphs plus optional solver-specific graphs when those values exist. Log-scaled plots are expected to trend downward or flatten.</p>
+<p>
+For <code>pdhg_gpu_resident</code>, CG is not used, so CG residual and ADMM residual curves are not the main diagnostics.
+Use Objective, Full-data residual, Data fidelity, TV penalty, Relative volume change, iteration time, and MBIR Preview.
+Some TV-term movement is normal because PDHG balances data fit and TV regularization rather than minimizing each term separately.
+</p>
 <table>
 <tr><th>Graph</th><th>Meaning</th><th>How to evaluate it</th></tr>
 <tr>
@@ -1779,9 +2008,9 @@ and a highlighted point marks the automatic recommendation. The best shift shoul
 <li>If needed, run Fine Search Around Selected Shift and apply the refined center.</li>
 <li>If metadata has drift shifts, enable Use drift correction, choose drift stage, and confirm X/Y shift signs with preprocessing preview or exported drift-corrected transmission TIFFs.</li>
 <li>Run FDK. Inspect Tomogram View in axial, coronal, and sagittal orientations. If the volume is mirrored, transposed, blurred, or doubled, fix geometry/alignment before MBIR.</li>
-<li>For MBIR, start with Solver auto, Memory mode auto, lambda TV 0.001, Positivity on, and a modest iteration count such as 10 for a trial.</li>
+<li>For V2 MBIR, start with Solver pdhg_gpu_resident, lambda TV 0.001, Positivity on, GPU PDHG batch views auto, and a modest GPU PDHG iteration count such as 20-50 for a trial.</li>
 <li>For a large full-resolution run, use existing_fdk if you already have a saved FDK .npy. This avoids rerunning monolithic FDK inside MBIR.</li>
-<li>Click Run MBIR. Read the memory warning dialog. If it recommends PDHG or streaming subset-TV, that is usually protective rather than an error.</li>
+<li>Click Run MBIR. Read the memory preflight dialog. For GPU-resident PDHG, check the per-GPU resident memory requirement, batch views, and memory safety budget.</li>
 <li>During MBIR, watch Progress / Log, Metrics, Device Monitor, and MBIR Preview. Use MBIR Preview view/slice controls to request the slice you care about.</li>
 <li>Evaluate convergence with Objective, Data residual, Relative volume change, ADMM residuals if applicable, and visual preview stability.</li>
 <li>Inspect the final Tomogram View and MBIR Preview. The output run folder contains saved config, diagnostics, logs, FDK/MBIR volumes, metrics, and plots according to logging settings.</li>
@@ -1835,6 +2064,14 @@ Some config fields are not exposed in the left-side GUI but can be saved, loaded
 <tr><td>mbir.pdhg_chunk_slices</td><td>Number of z slices processed per TV chunk.</td><td>Lower reduces temporary RAM; higher may be faster.</td></tr>
 <tr><td>mbir.subset_tv_power_iterations</td><td>Power iterations for Subset-TV data step estimate.</td><td>More iterations improve estimate but add startup time.</td></tr>
 <tr><td>mbir.use_weights, weight_mode, weight_file, photon_count_based_weights, flat_intensity_based_weights</td><td>Future or experimental weighting controls.</td><td>Leave off unless the implementation you are using explicitly supports your weighting path.</td></tr>
+<tr><td>gpu_pdhg.projector_backend</td><td>Resident projector backend used by <code>pdhg_gpu_resident</code>.</td><td>Default <code>matched_voxel</code>. Use this for production. <code>leap_torch</code> is experimental and guarded. <code>astra</code> is rejected for production resident PDHG.</td></tr>
+<tr><td>gpu_pdhg.exact_full_data, ordered_subset_mode</td><td>Controls whether resident PDHG uses exact full-data batching or an approximate subset mode.</td><td>Defaults true and false. Keep these defaults; ordered-subset resident PDHG is intentionally not enabled for production.</td></tr>
+<tr><td>gpu_pdhg.primal_dtype, projection_dtype, data_dual_dtype</td><td>Device array dtypes for resident volume, projection buffers, and projection data duals.</td><td>Defaults float32. Change only for deliberate numerical or memory experiments.</td></tr>
+<tr><td>gpu_pdhg.theta, tau, sigma</td><td>PDHG extrapolation and optional manual step sizes.</td><td>Default theta 1.0 and automatic tau/sigma from power iteration. Leave tau and sigma unset unless you are doing solver research.</td></tr>
+<tr><td>gpu_pdhg.metrics_every, min_free_vram_gb, cluster_mode</td><td>Metric cadence, minimum free VRAM guard, and headless/cluster behavior hooks.</td><td>Defaults 1, 2.0 GB, and false. Increase metrics_every to reduce metric overhead on very long runs.</td></tr>
+<tr><td>gpu_pdhg.allow_hybrid_staging, require_true_residency</td><td>Controls whether a host-staged projector can masquerade as resident.</td><td>Defaults false and true. Keep production runs strict; host-staged TIGRE is not labeled true resident.</td></tr>
+<tr><td>gpu_pdhg.require_projector_adjointness, max_adjointness_error, allow_experimental_projector</td><td>Safety guard for experimental resident projector backends.</td><td>Defaults true, 1e-2, and false. Do not disable unless you are explicitly testing an experimental projector.</td></tr>
+<tr><td>gpu_pdhg.leap_geometry_mode, leap_adjointness_trials</td><td>LEAP resident projector geometry mode and adjointness-test repetitions.</td><td>Defaults modular and 3. LEAP is experimental until it passes the configured adjointness guard for your geometry.</td></tr>
 <tr><td>anchors.enabled</td><td>Enables the separate anchor dataset for the fast workflow.</td><td>Default false in the sample config; true in fast_recon_config.yaml.</td></tr>
 <tr><td>anchors.input.projection_folder, flat_folder, dark_folder, metadata_path</td><td>Anchor-specific projection, reference, dark, and metadata inputs.</td><td>Use anchor acquisition files, not the main dataset files.</td></tr>
 <tr><td>anchors.preprocessing.inherit_main</td><td>Copies main preprocessing settings for anchors.</td><td>Default true. If false, the anchor preprocessing subfields control anchor binning, crop, flips, log, and clipping.</td></tr>
@@ -1853,7 +2090,7 @@ Some config fields are not exposed in the left-side GUI but can be saved, loaded
 <tr><td>mbir_lite.start_mode, lambda_tv, rho_prior, tv_epsilon, positivity</td><td>Fast solver initialization, regularization, and positivity controls.</td><td>Defaults fresh_from_fdk, 1.0e-4, 0.05, 1.0e-4, true. Use resume_previous_final only when the run folder already contains mbir_lite_final.npy.</td></tr>
 <tr><td>mbir_lite.use_projection_weights, stop_on_qc_anchor_residual</td><td>Controls statistical weights and QC-aware stopping hooks.</td><td>Projection weights default true. QC residual is reported in metrics when QC anchors exist.</td></tr>
 <tr><td>fast_recon.enabled, output_subfolder, save_intermediate, make_qc_report, resume_run_folder</td><td>Top-level fast workflow behavior and resume path.</td><td>Defaults false, fast_recon, true, true, null. Stage-only commands need resume_run_folder or --fast-run-folder.</td></tr>
-<tr><td>gpu.use_cupy_for_tv_ops</td><td>Allows CuPy TV operations when arrays are CuPy arrays.</td><td>CuPy is optional and not required for the current GUI path.</td></tr>
+<tr><td>gpu.use_cupy_for_tv_ops</td><td>Allows CuPy TV operations when legacy arrays are already CuPy arrays.</td><td>This flag is separate from <code>pdhg_gpu_resident</code>. Resident PDHG requires CuPy regardless of this optional legacy-TV setting.</td></tr>
 <tr><td>logging.verbose</td><td>Controls detailed logging in config.</td><td>Recommended true for reconstruction diagnostics.</td></tr>
 <tr><td>logging.save_plots</td><td>Controls saving plot outputs.</td><td>Recommended true for record keeping.</td></tr>
 <tr><td>logging.save_intermediate</td><td>Controls saving intermediate outputs.</td><td>Recommended true when disk space allows.</td></tr>
@@ -1883,9 +2120,19 @@ Some config fields are not exposed in the left-side GUI but can be saved, loaded
 <td>Install/update NVIDIA drivers or add nvidia-smi to PATH. Reconstruction may still run, but memory estimates will be less informed.</td>
 </tr>
 <tr>
+<td>Run MBIR with pdhg_gpu_resident says CuPy is required.</td>
+<td>The active Python environment does not have a CUDA-matched CuPy package, or CUDA devices are not visible to CuPy.</td>
+<td>Install the CuPy build matching your CUDA runtime in the same environment used for mbir.py, then restart the terminal or IDE kernel.</td>
+</tr>
+<tr>
+<td>Run MBIR says no true device-resident projector backend is available.</td>
+<td>The selected backend would stage full solver arrays through CPU memory, or an experimental backend failed its guard.</td>
+<td>Use <code>gpu_pdhg.projector_backend=matched_voxel</code>, keep Require true GPU residency on, and avoid labeling host-staged TIGRE as resident.</td>
+</tr>
+<tr>
 <td>CUDA cudaMalloc or out-of-memory error.</td>
 <td>GPU memory, host RAM, or page-locked buffers are insufficient for the requested operation.</td>
-<td>Use Memory mode auto/projection_streaming, reduce Projection batch size, reduce Nz/Ny/Nx, crop, use MBIR extra binning, close apps, or choose a larger GPU.</td>
+<td>For GPU-resident PDHG, reduce GPU PDHG batch views, keep TV dual dtype float16, lower volume size, crop, close apps, or use a larger GPU. For legacy TIGRE solvers, use Memory mode auto/projection_streaming and reduce Projection batch size.</td>
 </tr>
 <tr>
 <td>FDK works, MBIR fails at initialization.</td>
@@ -1920,7 +2167,7 @@ Some config fields are not exposed in the left-side GUI but can be saved, loaded
 <tr>
 <td>MBIR looks oversmoothed.</td>
 <td>lambda TV is too high or too many iterations enforce strong smoothing.</td>
-<td>Lower lambda TV and compare FDK/MBIR previews.</td>
+<td>Lower lambda TV first and compare FDK/MBIR previews. For GPU-resident PDHG, do this before simply adding more iterations.</td>
 </tr>
 <tr>
 <td>MBIR remains noisy or streaky.</td>
@@ -1930,7 +2177,7 @@ Some config fields are not exposed in the left-side GUI but can be saved, loaded
 <tr>
 <td>Objective or residual oscillates.</td>
 <td>Step size too aggressive, ordered subsets too strong, or geometry mismatch.</td>
-<td>For Subset-TV lower Subset-TV step safety. For PDHG lower pdhg_step_safety in YAML. Reduce ordered subsets or use projection_streaming.</td>
+<td>For GPU-resident PDHG, lower GPU PDHG step safety and consider more power iterations. For legacy low-memory PDHG, lower <code>mbir.pdhg_step_safety</code> in YAML. For Subset-TV, lower Subset-TV step safety. Also reduce ordered subsets or use projection_streaming for legacy ADMM.</td>
 </tr>
 <tr>
 <td>Run Fast says main and anchor detector shapes differ.</td>
@@ -1977,10 +2224,28 @@ Some config fields are not exposed in the left-side GUI but can be saved, loaded
 <p>Yes. FDK is the fastest way to validate geometry, center, angle sign, orientation, and GPU availability. MBIR should refine a plausible reconstruction, not diagnose basic geometry from scratch.</p>
 
 <h3>What is the best default solver?</h3>
-<p>Use auto. It chooses ADMM when memory is safe, PDHG when ADMM is too large, and streaming subset-TV when the dataset is very large.</p>
+<p>For V2, start with <code>pdhg_gpu_resident</code>. It is the current default and uses the new resident GPU solver path. Use <code>auto</code> when you deliberately want the legacy TIGRE solver selector; it chooses ADMM when memory is safe, PDHG when ADMM is too large, and streaming subset-TV when the dataset is very large.</p>
 
 <h3>What is the best default memory mode?</h3>
-<p>Use auto. In this app, auto uses projection streaming and memory-aware batch tuning, which is safer for large cone-beam CT than full_gpu.</p>
+<p>For <code>pdhg_gpu_resident</code>, the Memory mode menu is hidden and saved as <code>auto</code>; resident memory is controlled by GPU PDHG batch views and GPU PDHG memory safety. For legacy TIGRE solvers, use Memory mode <code>auto</code>.</p>
+
+<h3>Why are ADMM iterations, CG iterations, CG tolerance, Memory mode, Projection batch size, and Ordered subsets hidden?</h3>
+<p>They are not used by <code>pdhg_gpu_resident</code>. The resident solver has no inner CG loop, does not allocate ADMM splitting arrays, and does not use the legacy TIGRE memory scheduler. Switch Solver to <code>auto</code> or <code>admm</code> to show those controls again.</p>
+
+<h3>What does GPU-resident mean in practice?</h3>
+<p>During the PDHG solve, the main volume, extrapolated volume, previous volume, gradient, TV duals, projection data duals, measured projections, and batch projection buffers stay on the GPU. Host transfers are limited to setup, scalar metrics, requested preview slices, checkpoints, and final output.</p>
+
+<h3>Which projector backend should I use for GPU-resident PDHG?</h3>
+<p>Use the default <code>matched_voxel</code> backend for production. ASTRA is rejected for production resident PDHG because its 3-D CUDA FP/BP pair failed strict matched-adjoint diagnostics. LEAP remains experimental unless the adjointness guard passes for the selected geometry.</p>
+
+<h3>What should I change first if GPU-resident PDHG runs out of VRAM?</h3>
+<p>Lower GPU PDHG batch views first: try <code>auto</code>, 32, 16, 8, then 4. Keep TV dual dtype at <code>float16</code>, close other GPU applications, reduce the volume grid or crop, and only raise memory safety on a dedicated GPU when you accept less headroom.</p>
+
+<h3>What should I change first if GPU-resident PDHG looks too smooth?</h3>
+<p>Lower lambda TV first, for example from 0.001 to 0.0005 or 0.0002. Then consider more iterations if the data residual and preview are still improving. Do not fix oversmoothing by increasing iterations alone.</p>
+
+<h3>What should I change first if GPU-resident PDHG metrics oscillate?</h3>
+<p>Lower GPU PDHG step safety to 0.9, 0.8, or 0.7. If startup step estimation seems unreliable, increase GPU PDHG power iterations to 8-10. Also confirm FDK geometry is correct before trusting MBIR metrics.</p>
 
 <h3>When should I use distributed_full_data?</h3>
 <p>Use it only on a multi-GPU workstation when exact full-data MBIR operations are desired and host RAM is sufficient. If fewer than two GPUs are selected or RAM is too low, the app falls back.</p>
@@ -2004,7 +2269,7 @@ Some config fields are not exposed in the left-side GUI but can be saved, loaded
 <p>No. Image display controls change only how the active image is shown in the GUI.</p>
 
 <h3>Do I need CuPy?</h3>
-<p>No for the current GUI workflow. TIGRE handles GPU projection/backprojection. CuPy is optional for array operations and is not required to launch or pass tests.</p>
+<p>Yes for <code>pdhg_gpu_resident</code>. CuPy with a CUDA-matched build is required for resident device arrays and CUDA kernels. CuPy is not required for the older legacy TIGRE-only workflows.</p>
 
 <h3>Where are outputs saved?</h3>
 <p>Inside a timestamped run folder under Output folder. The run folder includes the saved config, diagnostics, logs, and reconstruction outputs produced by the selected run mode.</p>

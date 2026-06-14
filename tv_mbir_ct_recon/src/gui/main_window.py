@@ -20,6 +20,7 @@ from ..alignment_center import (
     reconstruct_center_shift_previews,
 )
 from ..geometry_tigre import angles_for_tigre, params_from_config
+from ..gpu_pdhg_memory import plan_gpu_pdhg_memory
 from ..gpu_utils import resolve_gpu_selection
 from ..io_utils import crop_2d, estimate_stack_memory_gb, read_tiff_float32, save_stack_folder
 from ..metadata_zeiss import (
@@ -94,6 +95,7 @@ from .qt_compat import (
     QTextEdit,
     QThread,
     QTimer,
+    QToolButton,
     QVBoxLayout,
     QWidget,
     QEvent,
@@ -335,6 +337,77 @@ class CheckableComboBox(QComboBox):
         self.lineEdit().setText(text)
 
 
+class CollapsibleSection(QWidget):
+    def __init__(
+        self,
+        title: str,
+        content: QWidget,
+        *,
+        expanded: bool = True,
+        on_toggled: Callable[[bool], None] | None = None,
+    ) -> None:
+        super().__init__()
+        self._title = str(title)
+        self._content = content
+        self._on_toggled = on_toggled
+        self.setObjectName("CollapsibleSection")
+
+        self._header = QToolButton()
+        self._header.setObjectName("CollapsibleSectionHeader")
+        self._header.setCheckable(True)
+        self._header.setChecked(bool(expanded))
+        self._header.setText(self._title)
+        self._header.setToolButtonStyle(_tool_button_text_beside_icon())
+        self._header.toggled.connect(self._handle_toggled)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self._header)
+        layout.addWidget(self._content)
+        self._apply_expanded(bool(expanded))
+
+    def set_expanded(self, expanded: bool) -> None:
+        expanded = bool(expanded)
+        if self._header.isChecked() != expanded:
+            self._header.setChecked(expanded)
+            return
+        self._handle_toggled(expanded)
+
+    def is_expanded(self) -> bool:
+        return bool(self._header.isChecked())
+
+    def _handle_toggled(self, expanded: bool) -> None:
+        self._apply_expanded(bool(expanded))
+        if self._on_toggled is not None:
+            self._on_toggled(bool(expanded))
+
+    def _apply_expanded(self, expanded: bool) -> None:
+        self._content.setVisible(bool(expanded))
+        self._header.setArrowType(_down_arrow() if expanded else _right_arrow())
+
+
+def _tool_button_text_beside_icon() -> Any:
+    style = getattr(Qt, "ToolButtonStyle", None)
+    if style is not None and hasattr(style, "ToolButtonTextBesideIcon"):
+        return style.ToolButtonTextBesideIcon
+    return Qt.ToolButtonTextBesideIcon
+
+
+def _down_arrow() -> Any:
+    arrows = getattr(Qt, "ArrowType", None)
+    if arrows is not None and hasattr(arrows, "DownArrow"):
+        return arrows.DownArrow
+    return Qt.DownArrow
+
+
+def _right_arrow() -> Any:
+    arrows = getattr(Qt, "ArrowType", None)
+    if arrows is not None and hasattr(arrows, "RightArrow"):
+        return arrows.RightArrow
+    return Qt.RightArrow
+
+
 class Worker(QObject):
     finished = Signal(object)
     cancelled = Signal(str)
@@ -401,6 +474,8 @@ class TVMBIRMainWindow(QMainWindow):
         self._mbir_preview_request_lock = threading.Lock()
         self._mbir_preview_request = {"view": "Axial", "slice_index": 0}
         self._mbir_preview_volume_source: tuple[Path, str] | None = None
+        self._collapsible_states: dict[str, bool] = {}
+        self._collapsible_sections: dict[str, CollapsibleSection] = {}
         self._build_ui()
         self._initialize_device_monitor()
         self._log("TomoAnchor GUI started.")
@@ -465,6 +540,104 @@ class TVMBIRMainWindow(QMainWindow):
         splitter.addWidget(self.tabs)
         splitter.setSizes([520, 900])
         self._tabs_changed()
+
+    def _add_left_group(
+        self,
+        group: QGroupBox,
+        *,
+        collapsible_key: str | None = None,
+        default_expanded: bool = False,
+    ) -> QWidget:
+        if collapsible_key is None:
+            self.form_layout.addWidget(group)
+            return group
+        title = group.title()
+        group.setTitle("")
+        group.setObjectName("CollapsibleSectionContent")
+        expanded = self._collapsible_states.get(collapsible_key, bool(default_expanded))
+        section = CollapsibleSection(
+            title,
+            group,
+            expanded=expanded,
+            on_toggled=lambda value, key=collapsible_key: self._remember_collapsible_state(key, value),
+        )
+        self._collapsible_sections[collapsible_key] = section
+        self.form_layout.addWidget(section)
+        return section
+
+    def _remember_collapsible_state(self, key: str, expanded: bool) -> None:
+        self._collapsible_states[str(key)] = bool(expanded)
+
+    def _add_mbir_row(self, layout: QFormLayout, key: str, label: str | None, widget: QWidget) -> None:
+        label_widget = QLabel(label) if label else None
+        if label_widget is None:
+            layout.addRow(widget)
+        else:
+            layout.addRow(label_widget, widget)
+        self._mbir_rows[str(key)] = (label_widget, widget)
+
+    def _set_mbir_row_visible(self, key: str, visible: bool) -> None:
+        row = getattr(self, "_mbir_rows", {}).get(str(key))
+        if row is None:
+            return
+        label_widget, widget = row
+        if label_widget is not None:
+            label_widget.setVisible(bool(visible))
+        widget.setVisible(bool(visible))
+
+    def _set_mbir_row_label(self, key: str, text: str) -> None:
+        row = getattr(self, "_mbir_rows", {}).get(str(key))
+        if row is None:
+            return
+        label_widget, _ = row
+        if label_widget is not None:
+            label_widget.setText(str(text))
+
+    def _update_mbir_solver_visibility(self, *_args: object) -> None:
+        if not hasattr(self, "_mbir_rows"):
+            return
+        solver = _normalize_solver_name(self.mbir_solver.currentText())
+        memory_mode = str(self.memory_mode.currentText() or "auto").strip().lower()
+        gpu_resident = solver == "pdhg_gpu_resident"
+        auto_solver = solver == "auto"
+        admm_solver = solver == "admm"
+        pdhg_low_memory = solver == "pdhg_low_memory"
+        subset_tv = solver == "streaming_subset_tv"
+        legacy_solver = not gpu_resident
+        admm_possible = auto_solver or admm_solver
+
+        for key in (
+            "gpu_pdhg_iterations",
+            "gpu_pdhg_batch_views",
+            "gpu_pdhg_step_safety",
+            "gpu_pdhg_power_iterations",
+            "gpu_pdhg_checkpoint_every",
+            "gpu_pdhg_preview_every",
+            "gpu_pdhg_memory_safety",
+            "gpu_pdhg_require_residency",
+            "gpu_pdhg_nccl",
+        ):
+            self._set_mbir_row_visible(key, gpu_resident)
+
+        for key in ("rho", "cg_iterations", "tolerance_primal", "tolerance_dual", "cg_tolerance"):
+            self._set_mbir_row_visible(key, admm_possible)
+
+        self._set_mbir_row_visible("admm_iterations", legacy_solver)
+        if admm_solver:
+            self._set_mbir_row_label("admm_iterations", "ADMM iterations")
+        elif pdhg_low_memory:
+            self._set_mbir_row_label("admm_iterations", "PDHG iterations")
+        elif subset_tv:
+            self._set_mbir_row_label("admm_iterations", "Subset-TV iterations")
+        else:
+            self._set_mbir_row_label("admm_iterations", "ADMM / max iterations")
+
+        self._set_mbir_row_visible("pdhg_dual_dtype", gpu_resident or pdhg_low_memory or auto_solver)
+        self._set_mbir_row_visible("subset_tv_step_safety", subset_tv or auto_solver)
+        self._set_mbir_row_visible("memory_mode", legacy_solver)
+        projection_batch_visible = legacy_solver and memory_mode in {"auto", "projection_streaming", "ordered_subsets"}
+        self._set_mbir_row_visible("projection_batch_size", projection_batch_visible)
+        self._set_mbir_row_visible("ordered_subset_count", admm_possible and memory_mode == "ordered_subsets")
 
     def _initialize_device_monitor(self) -> None:
         self._device_monitor_timer = QTimer(self)
@@ -568,7 +741,7 @@ class TVMBIRMainWindow(QMainWindow):
         layout.addRow("Dark folder", self.dark_folder)
         layout.addRow("Metadata CSV", self.metadata_path)
         layout.addRow("Output folder", self.output_folder)
-        self.form_layout.addWidget(group)
+        self._add_left_group(group, collapsible_key="dataset_input")
 
     def _build_metadata_group(self) -> None:
         group = QGroupBox("Metadata")
@@ -606,7 +779,7 @@ class TVMBIRMainWindow(QMainWindow):
         self.metadata_folder_button.clicked.connect(self._browse_metadata_folder)
         self.validate_metadata_button.clicked.connect(self.validate_metadata)
         self.preview_raw_button.clicked.connect(self.preview_raw_projection)
-        self.form_layout.addWidget(group)
+        self._add_left_group(group, collapsible_key="metadata")
 
     def _build_preprocessing_group(self) -> None:
         group = QGroupBox("Preprocessing")
@@ -666,7 +839,7 @@ class TVMBIRMainWindow(QMainWindow):
         layout.addRow(self.preview_preprocess_button)
         self.compute_preprocess_preview_button.clicked.connect(self.compute_preprocessed_previews)
         self.preview_preprocess_button.clicked.connect(self.preview_selected_preprocessed_image)
-        self.form_layout.addWidget(group)
+        self._add_left_group(group, collapsible_key="preprocessing")
 
     def _build_leveling_group(self) -> None:
         group = QGroupBox("Image display")
@@ -736,7 +909,7 @@ class TVMBIRMainWindow(QMainWindow):
         layout.addRow("Detector offset v px", self.det_v_offset)
         layout.addRow("Detector offset u px", self.det_u_offset)
         layout.addRow("", self.invert_angle)
-        self.form_layout.addWidget(group)
+        self._add_left_group(group, collapsible_key="geometry")
 
     def _build_alignment_group(self) -> None:
         group = QGroupBox("Alignment")
@@ -819,7 +992,7 @@ class TVMBIRMainWindow(QMainWindow):
         self.apply_center_selected_button.clicked.connect(self.apply_selected_center_shift)
         self.apply_center_auto_button.clicked.connect(self.apply_auto_center_shift)
         self.export_drift_transmission_button.clicked.connect(self.export_drift_corrected_transmission_stack)
-        self.form_layout.addWidget(group)
+        self._add_left_group(group, collapsible_key="alignment")
 
     def _build_initialization_group(self) -> None:
         group = QGroupBox("FDK initialization")
@@ -836,6 +1009,7 @@ class TVMBIRMainWindow(QMainWindow):
     def _build_mbir_group(self) -> None:
         group = QGroupBox("MBIR solver")
         layout = QFormLayout(group)
+        self._mbir_rows: dict[str, tuple[QLabel | None, QWidget]] = {}
         self.lambda_tv = self._double(0.0, 1e6, 0.001, 9)
         self.rho = self._double(1e-12, 1e6, 0.05, 9)
         self.admm_iterations = self._spin(1, 10000, 50)
@@ -848,7 +1022,7 @@ class TVMBIRMainWindow(QMainWindow):
         self.positivity.setChecked(True)
         self.tv_epsilon = self._double(0.0, 1.0, 1e-8, 12)
         self.mbir_solver = QComboBox()
-        self.mbir_solver.addItems(["auto", "admm", "pdhg_low_memory", "streaming_subset_tv"])
+        self.mbir_solver.addItems(["pdhg_gpu_resident", "auto", "admm", "pdhg_low_memory", "streaming_subset_tv"])
         self.memory_mode = QComboBox()
         self.memory_mode.addItems(["auto", "full_gpu", "distributed_full_data", "projection_streaming", "ordered_subsets"])
         self.mbir_binning_y = self._spin(1, 16, 1)
@@ -859,6 +1033,17 @@ class TVMBIRMainWindow(QMainWindow):
         self.pdhg_dual_dtype = QComboBox()
         self.pdhg_dual_dtype.addItems(["float16", "float32"])
         self.subset_tv_step_safety = self._double(1e-6, 10.0, 0.7, 6)
+        self.gpu_pdhg_iterations = self._spin(1, 100000, 50)
+        self.gpu_pdhg_batch_views = QLineEdit("auto")
+        self.gpu_pdhg_step_safety = self._double(1e-6, 1.0, 0.95, 6)
+        self.gpu_pdhg_power_iterations = self._spin(1, 1000, 5)
+        self.gpu_pdhg_checkpoint_every = self._spin(1, 100000, 25)
+        self.gpu_pdhg_preview_every = self._spin(1, 100000, 10)
+        self.gpu_pdhg_memory_safety = self._double(0.05, 0.95, 0.70, 4)
+        self.gpu_pdhg_require_residency = QCheckBox("Require true GPU residency")
+        self.gpu_pdhg_require_residency.setChecked(True)
+        self.gpu_pdhg_nccl = QCheckBox("Use NCCL for multi-GPU")
+        self.gpu_pdhg_nccl.setChecked(True)
         self.use_gpu = QCheckBox("Use TIGRE GPU acceleration")
         self.use_gpu.setChecked(True)
         self.gpu_selector = QLineEdit("auto")
@@ -866,29 +1051,41 @@ class TVMBIRMainWindow(QMainWindow):
         self.use_gpu.toggled.connect(lambda *_: self._refresh_device_monitor_selection())
         self.gpu_selector.editingFinished.connect(self._refresh_device_monitor_selection)
         self.gpu_id.valueChanged.connect(lambda *_: self._refresh_device_monitor_selection())
-        layout.addRow("lambda TV", self.lambda_tv)
-        layout.addRow("rho", self.rho)
-        layout.addRow("ADMM iterations", self.admm_iterations)
-        layout.addRow("Inner CG iterations", self.cg_iterations)
-        layout.addRow("Primal tolerance", self.tolerance_primal)
-        layout.addRow("Dual tolerance", self.tolerance_dual)
-        layout.addRow("Relative x-change tol.", self.tolerance_relative_change)
-        layout.addRow("CG tolerance", self.cg_tolerance)
-        layout.addRow("", self.positivity)
-        layout.addRow("TV epsilon", self.tv_epsilon)
-        layout.addRow("Solver", self.mbir_solver)
-        layout.addRow("MBIR extra binning Y", self.mbir_binning_y)
-        layout.addRow("MBIR extra binning X", self.mbir_binning_x)
-        layout.addRow("Use every Nth projection", self.mbir_projection_stride)
-        layout.addRow("Memory mode", self.memory_mode)
-        layout.addRow("Projection batch size", self.projection_batch_size)
-        layout.addRow("Ordered subsets", self.ordered_subset_count)
-        layout.addRow("PDHG TV dual dtype", self.pdhg_dual_dtype)
-        layout.addRow("Subset-TV step safety", self.subset_tv_step_safety)
-        layout.addRow("", self.use_gpu)
-        layout.addRow("GPU selection", self.gpu_selector)
-        layout.addRow("Primary GPU ID", self.gpu_id)
-        self.form_layout.addWidget(group)
+        self._add_mbir_row(layout, "solver", "Solver", self.mbir_solver)
+        self._add_mbir_row(layout, "lambda_tv", "lambda TV", self.lambda_tv)
+        self._add_mbir_row(layout, "rho", "rho", self.rho)
+        self._add_mbir_row(layout, "admm_iterations", "ADMM iterations", self.admm_iterations)
+        self._add_mbir_row(layout, "cg_iterations", "Inner CG iterations", self.cg_iterations)
+        self._add_mbir_row(layout, "tolerance_primal", "Primal tolerance", self.tolerance_primal)
+        self._add_mbir_row(layout, "tolerance_dual", "Dual tolerance", self.tolerance_dual)
+        self._add_mbir_row(layout, "tolerance_relative_change", "Relative x-change tol.", self.tolerance_relative_change)
+        self._add_mbir_row(layout, "cg_tolerance", "CG tolerance", self.cg_tolerance)
+        self._add_mbir_row(layout, "positivity", None, self.positivity)
+        self._add_mbir_row(layout, "tv_epsilon", "TV epsilon", self.tv_epsilon)
+        self._add_mbir_row(layout, "mbir_binning_y", "MBIR extra binning Y", self.mbir_binning_y)
+        self._add_mbir_row(layout, "mbir_binning_x", "MBIR extra binning X", self.mbir_binning_x)
+        self._add_mbir_row(layout, "mbir_projection_stride", "Use every Nth projection", self.mbir_projection_stride)
+        self._add_mbir_row(layout, "memory_mode", "Memory mode", self.memory_mode)
+        self._add_mbir_row(layout, "projection_batch_size", "Projection batch size", self.projection_batch_size)
+        self._add_mbir_row(layout, "ordered_subset_count", "Ordered subsets", self.ordered_subset_count)
+        self._add_mbir_row(layout, "pdhg_dual_dtype", "PDHG TV dual dtype", self.pdhg_dual_dtype)
+        self._add_mbir_row(layout, "subset_tv_step_safety", "Subset-TV step safety", self.subset_tv_step_safety)
+        self._add_mbir_row(layout, "gpu_pdhg_iterations", "GPU PDHG iterations", self.gpu_pdhg_iterations)
+        self._add_mbir_row(layout, "gpu_pdhg_batch_views", "GPU PDHG batch views", self.gpu_pdhg_batch_views)
+        self._add_mbir_row(layout, "gpu_pdhg_step_safety", "GPU PDHG step safety", self.gpu_pdhg_step_safety)
+        self._add_mbir_row(layout, "gpu_pdhg_power_iterations", "GPU PDHG power iterations", self.gpu_pdhg_power_iterations)
+        self._add_mbir_row(layout, "gpu_pdhg_checkpoint_every", "GPU PDHG checkpoint every", self.gpu_pdhg_checkpoint_every)
+        self._add_mbir_row(layout, "gpu_pdhg_preview_every", "GPU PDHG preview every", self.gpu_pdhg_preview_every)
+        self._add_mbir_row(layout, "gpu_pdhg_memory_safety", "GPU PDHG memory safety", self.gpu_pdhg_memory_safety)
+        self._add_mbir_row(layout, "gpu_pdhg_require_residency", None, self.gpu_pdhg_require_residency)
+        self._add_mbir_row(layout, "gpu_pdhg_nccl", None, self.gpu_pdhg_nccl)
+        self._add_mbir_row(layout, "use_gpu", None, self.use_gpu)
+        self._add_mbir_row(layout, "gpu_selector", "GPU selection", self.gpu_selector)
+        self._add_mbir_row(layout, "gpu_id", "Primary GPU ID", self.gpu_id)
+        self.mbir_solver.currentTextChanged.connect(self._update_mbir_solver_visibility)
+        self.memory_mode.currentTextChanged.connect(self._update_mbir_solver_visibility)
+        self._update_mbir_solver_visibility()
+        self._add_left_group(group, collapsible_key="mbir_solver")
 
     def _build_fast_recon_group(self) -> None:
         group = QGroupBox("Fast anchor-guided reconstruction")
@@ -986,7 +1183,7 @@ class TVMBIRMainWindow(QMainWindow):
         self.fast_prior_button.clicked.connect(lambda: self._run_fast(make_prior=True))
         self.fast_mbir_lite_button.clicked.connect(lambda: self._run_fast(run_mbir_lite=True))
         self.fast_qc_button.clicked.connect(lambda: self._run_fast(run_qc=True))
-        self.form_layout.addWidget(group)
+        self._add_left_group(group, collapsible_key="fast_anchor_recon")
 
     def _build_run_group(self) -> None:
         group = QGroupBox("Run controls")
@@ -1089,10 +1286,25 @@ class TVMBIRMainWindow(QMainWindow):
         cfg.mbir.debug_pixel_binning = (self.mbir_binning_y.value(), self.mbir_binning_x.value())
         cfg.mbir.projection_stride = self.mbir_projection_stride.value()
         cfg.mbir.memory_mode = self.memory_mode.currentText()
+        if cfg.mbir.solver == "pdhg_gpu_resident":
+            cfg.mbir.memory_mode = "auto"
         cfg.mbir.projection_batch_size = self.projection_batch_size.value()
         cfg.mbir.ordered_subset_count = self.ordered_subset_count.value()
         cfg.mbir.pdhg_dual_dtype = self.pdhg_dual_dtype.currentText()
         cfg.mbir.subset_tv_step_safety = self.subset_tv_step_safety.value()
+        cfg.gpu_pdhg.enabled = cfg.mbir.solver == "pdhg_gpu_resident"
+        cfg.gpu_pdhg.gpus = self.gpu_selector.text().strip() or "auto"
+        cfg.gpu_pdhg.max_iterations = self.gpu_pdhg_iterations.value()
+        batch_text = self.gpu_pdhg_batch_views.text().strip() or "auto"
+        cfg.gpu_pdhg.batch_views = "auto" if batch_text.lower() == "auto" else int(batch_text)
+        cfg.gpu_pdhg.tv_dual_dtype = self.pdhg_dual_dtype.currentText()
+        cfg.gpu_pdhg.step_safety = self.gpu_pdhg_step_safety.value()
+        cfg.gpu_pdhg.power_iterations = self.gpu_pdhg_power_iterations.value()
+        cfg.gpu_pdhg.checkpoint_every = self.gpu_pdhg_checkpoint_every.value()
+        cfg.gpu_pdhg.preview_every = self.gpu_pdhg_preview_every.value()
+        cfg.gpu_pdhg.memory_safety_fraction = self.gpu_pdhg_memory_safety.value()
+        cfg.gpu_pdhg.require_true_residency = self.gpu_pdhg_require_residency.isChecked()
+        cfg.gpu_pdhg.nccl_enabled = self.gpu_pdhg_nccl.isChecked()
         cfg.gpu.use_gpu = self.use_gpu.isChecked()
         cfg.gpu.gpu_selector = self.gpu_selector.text().strip() or "auto"
         cfg.gpu.gpu_id = self.gpu_id.value()
@@ -1205,6 +1417,15 @@ class TVMBIRMainWindow(QMainWindow):
         self.ordered_subset_count.setValue(cfg.mbir.ordered_subset_count)
         self.pdhg_dual_dtype.setCurrentText(cfg.mbir.pdhg_dual_dtype)
         self.subset_tv_step_safety.setValue(cfg.mbir.subset_tv_step_safety)
+        self.gpu_pdhg_iterations.setValue(cfg.gpu_pdhg.max_iterations)
+        self.gpu_pdhg_batch_views.setText(str(cfg.gpu_pdhg.batch_views))
+        self.gpu_pdhg_step_safety.setValue(cfg.gpu_pdhg.step_safety)
+        self.gpu_pdhg_power_iterations.setValue(cfg.gpu_pdhg.power_iterations)
+        self.gpu_pdhg_checkpoint_every.setValue(cfg.gpu_pdhg.checkpoint_every)
+        self.gpu_pdhg_preview_every.setValue(cfg.gpu_pdhg.preview_every)
+        self.gpu_pdhg_memory_safety.setValue(cfg.gpu_pdhg.memory_safety_fraction)
+        self.gpu_pdhg_require_residency.setChecked(cfg.gpu_pdhg.require_true_residency)
+        self.gpu_pdhg_nccl.setChecked(cfg.gpu_pdhg.nccl_enabled)
         self.use_gpu.setChecked(cfg.gpu.use_gpu)
         self.gpu_selector.setText(cfg.gpu.gpu_selector or "auto")
         self.gpu_id.setValue(cfg.gpu.gpu_id)
@@ -1239,6 +1460,9 @@ class TVMBIRMainWindow(QMainWindow):
         self.fast_resume_run_folder.setText(cfg.fast_recon.resume_run_folder or "")
         self.fast_save_intermediate.setChecked(cfg.fast_recon.save_intermediate)
         self.fast_make_qc.setChecked(cfg.fast_recon.make_qc_report)
+        if _normalize_solver_name(cfg.mbir.solver) == "pdhg_gpu_resident":
+            self.memory_mode.setCurrentText("auto")
+        self._update_mbir_solver_visibility()
         self._refresh_device_monitor_selection(cfg)
         self._log("Loaded config into GUI.")
 
@@ -2505,8 +2729,13 @@ class TVMBIRMainWindow(QMainWindow):
         if self._device_monitor_runtime_logging_enabled:
             self._poll_device_monitor()
         if run_mbir:
+            mbir_max_iterations = (
+                cfg.gpu_pdhg.max_iterations
+                if _normalize_solver_name(cfg.mbir.solver) == "pdhg_gpu_resident"
+                else cfg.mbir.max_admm_iterations
+            )
             self._prepare_live_mbir_monitor(
-                cfg.mbir.max_admm_iterations,
+                mbir_max_iterations,
                 cfg.mbir.solver,
                 tuple(int(value or 0) for value in cfg.geometry.volume_voxels),
                 category="MBIR",
@@ -2716,6 +2945,15 @@ class TVMBIRMainWindow(QMainWindow):
             lines.append(
                 f"Debug estimate modifiers included: projection stride {int(cfg.mbir.projection_stride)}, binning {debug_binning[0]} x {debug_binning[1]}"
             )
+        if _normalize_solver_name(cfg.mbir.solver) == "pdhg_gpu_resident":
+            resident_plan = plan_gpu_pdhg_memory(
+                volume_shape,
+                (projection_count, detector_shape[0], detector_shape[1]),
+                cfg.gpu_pdhg,
+                gpu_count=runtime.selected_gpu_count,
+                min_free_vram_gb=runtime.selected_gpu_min_free_gb,
+            )
+            lines.extend(["", *resident_plan.report_lines()])
         return lines
 
     def _mbir_lite_memory_overview_lines(
@@ -2984,9 +3222,21 @@ class TVMBIRMainWindow(QMainWindow):
                 effective_solver = "pdhg_low_memory"
             if system_info is not None and effective_solver == "pdhg_low_memory" and low_memory_cpu_gb > 0.65 * system_info.total_gb:
                 effective_solver = "streaming_subset_tv"
+        resident_mode = effective_solver == "pdhg_gpu_resident"
+        resident_plan = None
+        if resident_mode:
+            resident_plan = plan_gpu_pdhg_memory(
+                volume_shape,
+                (projection_count, detector_shape[0], detector_shape[1]),
+                cfg.gpu_pdhg,
+                gpu_count=selected_gpu_count,
+                min_free_vram_gb=selected_gpu_min_free_gb,
+            )
         operator_memory_mode = cfg.mbir.memory_mode
         if effective_solver in {"pdhg_low_memory", "streaming_subset_tv"} and cfg.mbir.memory_mode == "ordered_subsets":
             operator_memory_mode = "projection_streaming"
+        if resident_mode:
+            operator_memory_mode = "gpu_resident_internal"
         distributed_mode_notes: list[str] = []
         if requested_memory_mode == "distributed_full_data":
             distributed_mode_notes.extend(
@@ -3056,6 +3306,17 @@ class TVMBIRMainWindow(QMainWindow):
                 f"Estimated streaming subset-TV CPU working arrays: {subset_tv_cpu_gb:.2f} GB",
             ]
         )
+        if resident_plan is not None:
+            lines.extend(
+                [
+                    "",
+                    "GPU-resident PDHG preflight",
+                    "---------------------------",
+                    "The legacy MBIR memory mode does not drive the resident solver loop; resident PDHG uses GPU PDHG batch views and memory safety.",
+                    "Legacy ADMM/CG CPU working arrays are not allocated for pdhg_gpu_resident.",
+                    *resident_plan.report_lines(),
+                ]
+            )
         lines.extend(gpu_selection.warnings)
         lines.extend(distributed_mode_notes)
         if requested_solver == "auto" and effective_solver == "pdhg_low_memory":
@@ -3073,7 +3334,12 @@ class TVMBIRMainWindow(QMainWindow):
                 [
                     "",
                     f"System RAM available/total: {system_info.available_gb:.2f} / {system_info.total_gb:.2f} GB",
-                    f"Minimum available RAM before TIGRE Atb: {minimum_available_ram_gb:.2f} GB",
+                    (
+                        "Minimum available RAM before TIGRE Atb: "
+                        f"{minimum_available_ram_gb:.2f} GB"
+                        if not resident_mode
+                        else "TIGRE Atb is not used by pdhg_gpu_resident; FDK initialization may still use TIGRE FDK."
+                    ),
                 ]
             )
             if effective_solver == "admm" and estimate.cpu_working_set_gb > SYSTEM_RAM_SAFETY_FRACTION * system_info.total_gb:
@@ -3084,7 +3350,7 @@ class TVMBIRMainWindow(QMainWindow):
                     "Critical: estimated ADMM/CG CPU working arrays exceed the safe physical RAM budget. "
                     "Use solver=auto or pdhg_low_memory to avoid the ADMM/CG volume pile-up."
                 )
-            elif estimate.cpu_working_set_gb > 0.70 * system_info.total_gb:
+            elif not resident_mode and estimate.cpu_working_set_gb > 0.70 * system_info.total_gb:
                 risky = True
                 lines.append("")
                 lines.append(
@@ -3135,11 +3401,43 @@ class TVMBIRMainWindow(QMainWindow):
                     f"Minimum per-GPU free/total across selection: {selected_gpu_min_free_gb:.2f} / {selected_gpu_min_total_gb:.2f} GB",
                 ]
             )
-            if selected_gpu_min_free_gb is not None and estimate.gpu_operator_estimate_gb > 0.85 * selected_gpu_min_free_gb:
+            if resident_plan is not None:
+                if (
+                    selected_gpu_min_total_gb is not None
+                    and resident_plan.per_gpu_required_gb > 0.98 * selected_gpu_min_total_gb
+                ):
+                    critical = True
+                    risky = True
+                    lines.append("")
+                    lines.append(
+                        "Critical: estimated GPU-resident PDHG arrays exceed this GPU's total VRAM. "
+                        "Reduce volume size, lower GPU PDHG batch views, or use a larger GPU."
+                    )
+                elif (
+                    resident_plan.projected_available_gb is not None
+                    and resident_plan.per_gpu_required_gb > resident_plan.projected_available_gb
+                ):
+                    risky = True
+                    lines.append("")
+                    lines.append(
+                        "Warning: estimated GPU-resident PDHG arrays exceed the configured memory safety budget. "
+                        "Lower GPU PDHG batch views, lower memory safety, keep TV dual dtype at float16, or free VRAM."
+                    )
+                elif (
+                    selected_gpu_min_free_gb is not None
+                    and resident_plan.per_gpu_required_gb > 0.90 * selected_gpu_min_free_gb
+                ):
+                    risky = True
+                    lines.append("")
+                    lines.append(
+                        "Warning: estimated GPU-resident PDHG arrays are close to currently free VRAM. "
+                        "Close other GPU applications or reduce GPU PDHG batch views if CUDA allocation fails."
+                    )
+            elif selected_gpu_min_free_gb is not None and estimate.gpu_operator_estimate_gb > 0.85 * selected_gpu_min_free_gb:
                 risky = True
                 lines.append("")
                 lines.append("Warning: estimated TIGRE GPU working set is close to or above available free GPU memory.")
-            if streaming_mode:
+            if streaming_mode and not resident_mode:
                 one_view_estimate = estimate_mbir_memory(
                     projection_count,
                     detector_shape,
@@ -3195,14 +3493,37 @@ class TVMBIRMainWindow(QMainWindow):
         elif cfg.gpu.use_gpu:
             lines.extend(["", "Selected GPU memory could not be queried with nvidia-smi."])
         if not risky:
+            if resident_plan is not None:
+                lines.extend(
+                    [
+                        "",
+                        "Resident PDHG estimate is within the configured memory limits.",
+                        "Continue?",
+                    ]
+                )
+                return self._show_memory_details_dialog(
+                    "GPU-resident PDHG preflight",
+                    f"GPU-resident PDHG estimate: {resident_plan.per_gpu_required_gb:.1f} GB per GPU.",
+                    f"Effective solver: {effective_solver}. Review the resident memory plan before starting.",
+                    lines,
+                    critical=False,
+                    ask=True,
+                )
             return True
         if critical:
             self._show_memory_details_dialog(
                 "MBIR memory request cannot run safely",
-                "Run blocked before calling TIGRE.",
+                "Run blocked before starting reconstruction.",
                 (
-                    "The selected solver is still estimated to exceed safe RAM limits. "
-                    "Use Solver=auto or streaming_subset_tv, reduce voxels, crop the ROI, or close memory-heavy apps."
+                    (
+                        "The GPU-resident PDHG memory plan exceeds available VRAM. "
+                        "Reduce GPU PDHG batch views, reduce voxels, or use a larger GPU."
+                    )
+                    if resident_mode
+                    else (
+                        "The selected solver is still estimated to exceed safe RAM limits. "
+                        "Use Solver=auto or streaming_subset_tv, reduce voxels, crop the ROI, or close memory-heavy apps."
+                    )
                 ),
                 lines,
                 critical=True,
@@ -3213,11 +3534,22 @@ class TVMBIRMainWindow(QMainWindow):
             [
                 "",
                 "Recommended first fixes:",
-                "- Keep Solver on auto so large runs use low-memory PDHG instead of ADMM/CG.",
-                "- Use streaming_subset_tv for the smallest RAM footprint.",
-                "- Use projection_streaming or ordered_subsets memory mode when exact distributed full-data is too large.",
-                "- Use distributed_full_data when you want exact full-data MBIR with better multi-GPU occupancy and have enough host RAM.",
-                "- Use the largest projection batch that fits GPU memory; batch size 1 is safest but usually slow.",
+                *(
+                    [
+                        "- Reduce GPU PDHG batch views first; try auto, 16, 8, then 4.",
+                        "- Keep PDHG TV dual dtype at float16.",
+                        "- Close other GPU applications; only raise GPU PDHG memory safety on a dedicated GPU if you accept less headroom.",
+                        "- Reduce volume voxels or crop the ROI if the persistent resident arrays are too large.",
+                    ]
+                    if resident_mode
+                    else [
+                        "- Keep Solver on auto so large runs use low-memory PDHG instead of ADMM/CG.",
+                        "- Use streaming_subset_tv for the smallest RAM footprint.",
+                        "- Use projection_streaming or ordered_subsets memory mode when exact distributed full-data is too large.",
+                        "- Use distributed_full_data when you want exact full-data MBIR with better multi-GPU occupancy and have enough host RAM.",
+                        "- Use the largest projection batch that fits GPU memory; batch size 1 is safest but usually slow.",
+                    ]
+                ),
                 "- Reduce volume voxels, for example 512 x 512 x 512 before trying 1024 cubed.",
                 "- Use fewer projections or a cropped ROI for a debug MBIR run.",
                 "- Use an existing FDK .npy file when FDK initialization is too large to run inside MBIR.",
@@ -3227,7 +3559,11 @@ class TVMBIRMainWindow(QMainWindow):
         )
         return self._show_memory_details_dialog(
             "Large MBIR memory request",
-            f"Memory estimate: ADMM {estimate.cpu_working_set_gb:.1f} GB, PDHG {low_memory_cpu_gb:.1f} GB, subset-TV {subset_tv_cpu_gb:.1f} GB.",
+            (
+                f"GPU-resident PDHG estimate: {resident_plan.per_gpu_required_gb:.1f} GB per GPU."
+                if resident_plan is not None
+                else f"Memory estimate: ADMM {estimate.cpu_working_set_gb:.1f} GB, PDHG {low_memory_cpu_gb:.1f} GB, subset-TV {subset_tv_cpu_gb:.1f} GB."
+            ),
             f"Effective solver: {effective_solver}. Continue anyway?",
             lines,
             critical=False,
@@ -3638,6 +3974,8 @@ def _normalize_solver_name(value: str) -> str:
         return "admm"
     if solver in {"pdhg", "pdhg_low_memory", "low_memory", "chambolle_pock", "cp"}:
         return "pdhg_low_memory"
+    if solver in {"pdhg_gpu_resident", "gpu_resident_pdhg", "resident_pdhg", "gpu_pdhg"}:
+        return "pdhg_gpu_resident"
     if solver in {"subset_tv", "streaming_subset_tv", "os_tv", "os_tv_low_memory", "sart_tv"}:
         return "streaming_subset_tv"
     if solver in {"anchored_streaming_subset_tv", "mbir_lite", "fast_mbir_lite"}:
@@ -3653,6 +3991,8 @@ def _solver_display_name(value: str) -> str:
         return "PDHG"
     if solver == "streaming_subset_tv":
         return "Subset-TV"
+    if solver == "pdhg_gpu_resident":
+        return "GPU-resident PDHG"
     if solver == "anchored_streaming_subset_tv":
         return "MBIR-lite"
     if solver == "auto":
@@ -3668,6 +4008,8 @@ def _solver_detail_text(solver: str, metric: object) -> str:
         return "PDHG primal-dual update | CG not used"
     if normalized == "streaming_subset_tv":
         return "Streaming projection-batch TV update | CG not used"
+    if normalized == "pdhg_gpu_resident":
+        return "Exact GPU-resident PDHG | CG not used"
     if normalized == "anchored_streaming_subset_tv":
         qc = getattr(metric, "qc_anchor_residual", float("nan"))
         return f"Anchored subset update | QC residual {float(qc):.3e}"

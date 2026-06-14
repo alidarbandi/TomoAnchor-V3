@@ -132,6 +132,79 @@ This preserves the full-data reconstruction model while avoiding one monolithic 
 - `distributed_full_data` for exact full-data MBIR with persistent one-GPU TIGRE workers, static angle sharding, and concurrent `Ax`, `A^T`, `A^T A`, and residual evaluation across multiple GPUs.
 - `ordered_subsets` for faster, lower-memory iterative progress using interleaved angle subsets; this is useful for acceleration, but its per-iteration objective is an approximation.
 
+## Second-Generation GPU-Resident PDHG
+
+The new solver selector `pdhg_gpu_resident` adds the V2 resident-PDHG path. It is designed for exact full-data
+projection-batched PDHG, fused GPU TV operations, explicit GPU memory planning, checkpoint/preview intervals, and
+headless cluster execution:
+
+```powershell
+python ../tomoanchor_gpu_pdhg.py --config examples/gpu_pdhg_config.yaml --gpus auto --batch-views auto
+```
+
+Important residency rule: this mode does not silently fall back to NumPy or host-staged TIGRE. CPU work is allowed
+for configuration, metadata, TIFF loading, preprocessing, scalar logging, previews, checkpoints, and final saving.
+Once the resident solve starts, large solver arrays must remain on GPU.
+
+Enable the current production-safe resident backend with:
+
+```yaml
+mbir:
+  solver: pdhg_gpu_resident
+
+gpu_pdhg:
+  projector_backend: matched_voxel
+  leap_geometry_mode: modular
+  require_projector_adjointness: true
+  max_adjointness_error: 1.0e-2
+  allow_experimental_projector: false
+```
+
+Resident projector backend status:
+
+- The resident solver core, memory planner, fused TV kernels, synthetic GPU projector, matched voxel projector,
+  and LEAP/PyTorch projector adapter are implemented.
+- `matched_voxel` is the default production resident projector. It uses one discrete voxel-center bilinear splat
+  rule for forward projection and the exact transpose gather rule for backprojection, so it is matched by
+  construction for PDHG development.
+- LEAP is an internal projector adapter only. TomoAnchor remains the source of truth for input config, preprocessing,
+  geometry, output layout, and GUI data assumptions.
+- Public TomoAnchor projection arrays remain `(angles, rows, cols)`. The LEAP backend receives zero-copy Torch
+  views of the resident CuPy arrays at the projector boundary.
+- The existing `TigreConeBeamOperator` remains the legacy NumPy-in/NumPy-out path for FDK, ADMM, old PDHG,
+  streaming subset-TV, FDK sweep, prior generation, and MBIR-lite.
+- FDK initialization for resident PDHG still uses TIGRE FDK first, then copies the initialization volume to GPU once.
+- `center_offset_method: image_shift` is rejected by the resident matched/LEAP backends until that center convention
+  is validated; `detector_offset` is supported.
+- LEAP automatic multi-GPU projection is not the primary PDHG design yet; TomoAnchor controls exact angle batching
+  and will continue to own angle sharding/all-reduce for multi-GPU resident PDHG.
+- LEAP runs are fail-closed by default. The backend must pass the matched-adjoint check
+  `<A x, y> ~= <x, A^T y>` or the run stops before PDHG begins unless explicitly marked experimental.
+- ASTRA was removed from the production resident backend path after its 3-D CUDA FP/BP pair failed matched-adjoint
+  diagnostics with a variable, trial-dependent mismatch.
+- After installing LEAP, run the standalone native LEAP diagnostic:
+
+  ```powershell
+  python ../tools/debug_leap_native_adjointness.py --trials 10 --check-overwrite
+  ```
+
+- For debugging only, set `allow_experimental_projector: true`; this logs a strong warning and does not make the
+  projector production-trusted.
+
+Requirements:
+
+- CuPy matching the local CUDA runtime, for example `cupy-cuda12x`.
+- PyTorch with CUDA support and LLNL LEAP with `leapctype`/`leaptorch` are required only for the experimental
+  `leap_torch` backend and diagnostics.
+- A visible NVIDIA GPU through `CUDA_VISIBLE_DEVICES`.
+
+Recommended starting settings:
+
+- 2 x RTX A5000 24 GB: `batch_views: auto` or `16`/`32`, `tv_dual_dtype: float16`.
+- A100/H100/H200-class nodes: start with `batch_views: 64` or `128`, then increase if the memory report leaves
+  comfortable headroom.
+- Multi-GPU resident mode requires GPU-side all-reduce. Host-side full-gradient reduction is deliberately rejected.
+
 For larger scans, reduce `projection_batch_size` first, for example `64`, `32`, or `16`. This is different from binning: projection pixels and reconstruction voxel size are unchanged.
 
 The GUI includes an `Estimate Memory` button in Run Controls. It estimates host RAM and GPU VRAM from the current volume shape, projection shape, MBIR-lite batch size, subset count, selected GPUs, and TIGRE safety factors, then compares the estimate with available system memory.

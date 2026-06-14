@@ -5,8 +5,16 @@ import sys
 
 
 QT_BACKEND = ""
+_REQUESTED_QT_API = os.environ.get("TOMOANCHOR_QT_API", os.environ.get("QT_API", "")).strip().lower()
+_PREFER_PYQT5 = (
+    _REQUESTED_QT_API in {"pyqt5", "pyqt"}
+    or os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen"
+    or (sys.platform == "win32" and _REQUESTED_QT_API not in {"pyside6", "pyside"})
+)
 
 try:
+    if _PREFER_PYQT5:
+        raise ImportError("Prefer PyQt5 for offscreen/headless test runs.")
     os.environ.setdefault("QT_API", "pyside6")
     from PySide6.QtCore import QEvent, QObject, QThread, QTimer, Qt, Signal, Slot
     from PySide6.QtGui import QColor, QIcon, QTextCursor
@@ -36,6 +44,7 @@ try:
         QTableWidgetItem,
         QTextBrowser,
         QTextEdit,
+        QToolButton,
         QVBoxLayout,
         QWidget,
     )
@@ -74,6 +83,7 @@ except Exception:
         QTableWidgetItem,
         QTextBrowser,
         QTextEdit,
+        QToolButton,
         QVBoxLayout,
         QWidget,
     )

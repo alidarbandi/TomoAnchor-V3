@@ -248,7 +248,7 @@ class InitializationConfig:
 
 @dataclass
 class MBIRConfig:
-    solver: str = "auto"  # auto, admm, pdhg_low_memory, streaming_subset_tv
+    solver: str = "pdhg_gpu_resident"  # auto, admm, pdhg_low_memory, streaming_subset_tv, pdhg_gpu_resident
     lambda_tv: float = 1e-3
     rho: float = 5e-2
     tv_type: str = "isotropic_3d"
@@ -281,6 +281,44 @@ class MBIRConfig:
 
 
 @dataclass
+class GPUResidentPDHGConfig:
+    enabled: bool = True
+    solver_name: str = "pdhg_gpu_resident"
+    max_iterations: int = 50
+    lambda_tv: float | None = None
+    tv_epsilon: float | None = None
+    positivity: bool | None = None
+    theta: float = 1.0
+    tau: float | None = None
+    sigma: float | None = None
+    step_safety: float = 0.95
+    power_iterations: int = 5
+    batch_views: int | str = "auto"
+    tv_dual_dtype: str = "float16"
+    primal_dtype: str = "float32"
+    projection_dtype: str = "float32"
+    data_dual_dtype: str = "float32"
+    checkpoint_every: int = 25
+    preview_every: int = 10
+    metrics_every: int = 1
+    gpus: str | list[int] = "auto"
+    allow_hybrid_staging: bool = False
+    require_true_residency: bool = True
+    exact_full_data: bool = True
+    ordered_subset_mode: bool = False
+    nccl_enabled: bool = True
+    memory_safety_fraction: float = 0.70
+    min_free_vram_gb: float = 2.0
+    cluster_mode: bool = False
+    projector_backend: str = "matched_voxel"
+    leap_geometry_mode: str = "modular"
+    leap_adjointness_trials: int = 3
+    require_projector_adjointness: bool = True
+    max_adjointness_error: float = 1.0e-2
+    allow_experimental_projector: bool = False
+
+
+@dataclass
 class GPUConfig:
     use_gpu: bool = True
     gpu_id: int = 0
@@ -304,6 +342,7 @@ class AppConfig:
     alignment: AlignmentConfig = field(default_factory=AlignmentConfig)
     initialization: InitializationConfig = field(default_factory=InitializationConfig)
     mbir: MBIRConfig = field(default_factory=MBIRConfig)
+    gpu_pdhg: GPUResidentPDHGConfig = field(default_factory=GPUResidentPDHGConfig)
     gpu: GPUConfig = field(default_factory=GPUConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     anchors: AnchorConfig = field(default_factory=AnchorConfig)

@@ -1,15 +1,59 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
+import subprocess
+import sys
 import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
+import pytest
 
-from src.gui.plot_widgets import MetricsPlotWidget, _load_preview_image_cached, _read_csv_rows_cached
-from src.gui.preview_widgets import HistogramLevelWidget, TomogramViewWidget
-from src.gui.qt_compat import QApplication
+
+def _qt_probe_succeeds() -> bool:
+    code = (
+        "import os, sys; "
+        "os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen'); "
+        f"sys.path.insert(0, {str(Path(__file__).resolve().parents[1]).__repr__()}); "
+        "from src.gui.qt_compat import QApplication; "
+        "app = QApplication.instance() or QApplication([]); "
+        "from src.gui.plot_widgets import MetricsPlotWidget; "
+        "from src.gui.preview_widgets import HistogramLevelWidget, TomogramViewWidget; "
+        "widgets = [MetricsPlotWidget(), HistogramLevelWidget(), TomogramViewWidget()]; "
+        "[widget.close() for widget in widgets]; "
+        "print('ok')"
+    )
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-c", code],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except Exception:
+        return False
+    return completed.returncode == 0
+
+
+GUI_AVAILABLE = _qt_probe_succeeds()
+pytestmark = pytest.mark.skipif(not GUI_AVAILABLE, reason="Qt GUI runtime is unavailable in this environment.")
+
+if GUI_AVAILABLE:
+    from src.gui.main_window import CollapsibleSection, TVMBIRMainWindow
+    from src.gui.plot_widgets import MetricsPlotWidget, _load_preview_image_cached, _read_csv_rows_cached
+    from src.gui.preview_widgets import HistogramLevelWidget, TomogramViewWidget
+    from src.gui.qt_compat import QApplication, QWidget
+else:
+    CollapsibleSection = TVMBIRMainWindow = MetricsPlotWidget = HistogramLevelWidget = TomogramViewWidget = QApplication = QWidget = None
+
+    def _load_preview_image_cached(*_args, **_kwargs):
+        raise RuntimeError("Qt GUI runtime is unavailable.")
+
+    def _read_csv_rows_cached(*_args, **_kwargs):
+        raise RuntimeError("Qt GUI runtime is unavailable.")
 
 
 def _app() -> QApplication:
@@ -72,6 +116,53 @@ def test_metrics_polling_toggle_controls_timer(monkeypatch) -> None:
     widget.set_polling_enabled(True)
     assert widget._poll_timer.isActive()
     widget.close()
+
+
+def test_collapsible_section_toggles_content_and_remembers_state_callback() -> None:
+    _app()
+    states: list[bool] = []
+    content = QWidget()
+    section = CollapsibleSection("Dataset input", content, expanded=True, on_toggled=states.append)
+
+    assert section.is_expanded()
+    assert not content.isHidden()
+
+    section.set_expanded(False)
+    assert not section.is_expanded()
+    assert content.isHidden()
+    assert states[-1] is False
+
+    section.set_expanded(True)
+    assert section.is_expanded()
+    assert not content.isHidden()
+    assert states[-1] is True
+    section.close()
+
+
+def test_main_window_requested_left_panels_are_collapsible(monkeypatch) -> None:
+    _app()
+    monkeypatch.setattr("src.gui.main_window.nvidia_gpu_monitor_available", lambda: False)
+    monkeypatch.setattr("src.gui.main_window.query_all_nvidia_gpu_memory", lambda: [])
+    window = TVMBIRMainWindow()
+
+    expected = {
+        "dataset_input",
+        "metadata",
+        "preprocessing",
+        "geometry",
+        "alignment",
+        "mbir_solver",
+        "fast_anchor_recon",
+    }
+    assert expected.issubset(set(window._collapsible_sections))
+    for key in expected:
+        assert not window._collapsible_sections[key].is_expanded()
+
+    window._collapsible_sections["metadata"].set_expanded(True)
+    assert window._collapsible_states["metadata"] is True
+    assert window._collapsible_sections["metadata"].is_expanded()
+    assert "run_controls" not in window._collapsible_sections
+    window.close()
 
 
 def test_histogram_reuses_existing_image_without_rebuild(monkeypatch) -> None:

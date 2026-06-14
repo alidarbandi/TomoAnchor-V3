@@ -1,7 +1,6 @@
-name: tomoanchor
+name: tomogram-recon
 channels:
   - ccpi
-  - astra-toolbox
   - nvidia
   - conda-forge
   - defaults
