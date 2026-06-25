@@ -1,0 +1,31 @@
+input:
+  projection_folder: ""
+  flat_folder: ""
+  dark_folder: ""
+  metadata_path: ""
+  output_folder: "output"
+
+mbir:
+  solver: "tigre_zsharded_admm_gmres"
+  lambda_tv: 0.001
+  rho: 0.05
+  max_admm_iterations: 3
+  tolerance_relative_change: 1.0e-5
+
+gpu:
+  use_gpu: true
+  gpu_selector: "auto"
+
+zsharded_admm:
+  enabled: true
+  shard_count: 2
+  residency_mode: "staged_tigre"
+  require_strict_gpu_residency: false
+  projection_batch_size: 4
+  gmres_restart: 6
+  gmres_max_iterations: 12
+  gmres_tolerance: 1.0e-4
+  checkpoint_every: 1
+  preview_every: 1
+  metrics_every: 1
+  run_operator_parity_tests: true

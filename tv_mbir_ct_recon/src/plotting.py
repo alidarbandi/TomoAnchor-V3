@@ -46,8 +46,6 @@ def save_metrics_plots(folder: str | Path, metrics: list[ADMMIterationMetrics]) 
         return []
     iterations = [m.iteration for m in metrics]
     data_residual = [float(np.sqrt(max(2.0 * m.data_fidelity, 0.0))) for m in metrics]
-    solver = str(getattr(metrics[-1], "solver", "admm") or "admm").strip().lower()
-    admm_metrics = solver == "admm"
     saved: list[Path] = []
     saved.append(_plot_series(output / "objective_plot.png", iterations, [m.objective for m in metrics], "Objective"))
     saved.append(_plot_series(output / "data_residual_plot.png", iterations, data_residual, "Full-data residual ||Ax-b||", logy=True))
@@ -60,10 +58,35 @@ def save_metrics_plots(folder: str | Path, metrics: list[ADMMIterationMetrics]) 
         )
     )
     saved.append(_plot_series(output / "relative_change_plot.png", iterations, [m.relative_x_change for m in metrics], "Relative x-change", logy=True))
-    if admm_metrics:
-        saved.append(_plot_series(output / "residuals_plot.png", iterations, [m.primal_residual for m in metrics], "ADMM primal residual", logy=True))
-        saved.append(_plot_series(output / "cg_residual_plot.png", iterations, [m.cg_residual for m in metrics], "CG residual", logy=True))
+    primal_residuals = _metric_series(metrics, "primal_residual")
+    dual_residuals = _metric_series(metrics, "dual_residual")
+    cg_residuals = _metric_series(metrics, "cg_residual")
+    gmres_residuals = _metric_series(metrics, "gmres_relative_residual")
+    gmres_iterations = _metric_series(metrics, "gmres_iterations")
+    if _has_finite_values(primal_residuals):
+        saved.append(_plot_series(output / "residuals_plot.png", iterations, primal_residuals, "ADMM primal residual", logy=True))
+    if _has_finite_values(dual_residuals):
+        saved.append(_plot_series(output / "dual_residual_plot.png", iterations, dual_residuals, "ADMM dual residual", logy=True))
+    if _has_finite_values(cg_residuals):
+        saved.append(_plot_series(output / "cg_residual_plot.png", iterations, cg_residuals, "CG residual", logy=True))
+    if _has_finite_values(gmres_residuals):
+        saved.append(_plot_series(output / "gmres_residual_plot.png", iterations, gmres_residuals, "GMRES residual", logy=True))
+        saved.append(_plot_series(output / "gmres_iterations_plot.png", iterations, gmres_iterations, "GMRES iterations"))
     return saved
+
+
+def _metric_series(metrics: list[ADMMIterationMetrics], name: str) -> list[float]:
+    values: list[float] = []
+    for metric in metrics:
+        try:
+            values.append(float(getattr(metric, name)))
+        except Exception:
+            values.append(float("nan"))
+    return values
+
+
+def _has_finite_values(values: list[float]) -> bool:
+    return bool(np.any(np.isfinite(np.asarray(values, dtype=np.float64))))
 
 
 def _plot_series(path: Path, x: list[int], y: list[float], title: str, logy: bool = False) -> Path:

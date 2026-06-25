@@ -43,6 +43,12 @@ python app.py --config examples/fast_recon_config.yaml --run-mbir-lite --fast-ru
 python app.py --config examples/fast_recon_config.yaml --run-fast-qc --fast-run-folder output/run_YYYYMMDD_HHMMSS
 ```
 
+Run V3 TIGRE z-sharded ADMM-GMRES:
+
+```powershell
+python ../tomoanchor_gpu_v3.py --config examples/zsharded_admm_debug_small.yaml --solver tigre_zsharded_admm_gmres --z-shards 2 --v3-residency staged_tigre
+```
+
 ## Data Model
 
 The default input layout matches the existing FDK workflow:
@@ -208,6 +214,57 @@ Recommended starting settings:
 For larger scans, reduce `projection_batch_size` first, for example `64`, `32`, or `16`. This is different from binning: projection pixels and reconstruction voxel size are unchanged.
 
 The GUI includes an `Estimate Memory` button in Run Controls. It estimates host RAM and GPU VRAM from the current volume shape, projection shape, MBIR-lite batch size, subset count, selected GPUs, and TIGRE safety factors, then compares the estimate with available system memory.
+
+## Third-Generation TIGRE Z-Sharded ADMM-GMRES
+
+The V3 solver selector is:
+
+```yaml
+mbir:
+  solver: tigre_zsharded_admm_gmres
+
+zsharded_admm:
+  shard_count: auto
+  residency_mode: staged_tigre
+  require_strict_gpu_residency: false
+  projection_batch_size: 32
+  gmres_restart: 12
+  gmres_max_iterations: 30
+  gmres_tolerance: 1.0e-4
+```
+
+V3 preserves TomoAnchor preprocessing, drift correction, dark/flat correction, geometry construction, FDK initialization, output folders, metrics, plots, and GUI previews. Its reconstruction physics use TIGRE `Ax` and TIGRE matched `Atb`, not the V2 `matched_voxel` projector. The x-update is solved with GMRES because TIGRE `Ax` and matched `Atb` may be an unmatched linear pair.
+
+The z-sharded operator is globally coupled. For every matvec it computes `sum_s A_s x_s` in projection space, then backprojects that one global projection/residual into each shard. Independent slab reconstruction is explicitly not used.
+
+Residency modes:
+
+- `staged_tigre`: current production mode. Stock Python TIGRE accepts NumPy arrays, so solver calls stage through host memory while preserving TIGRE physics.
+- `device_tigre`: strict CuPy/device-pointer backend. It keeps V3 solver arrays on GPU and calls TIGRE CUDA kernels through the TomoAnchor native bridge. On each machine/env, first run `python tools/build_tigre_device_backend.py --preflight-only`, then `python tools/build_tigre_device_backend.py --tigre-source tools/TIGRE`.
+- `auto`: selects `device_tigre` when the native bridge is importable, otherwise `staged_tigre`. If `require_strict_gpu_residency: true`, it fails closed instead of falling back.
+
+V3 writes additional diagnostics into each run folder:
+
+```text
+zshard_plan.json
+v3_memory_plan.json
+v3_operator_report.txt
+```
+
+Example configs:
+
+- `examples/zsharded_admm_debug_small.yaml`
+- `examples/zsharded_admm_a5000.yaml`
+- `examples/zsharded_admm_h100.yaml`
+
+Troubleshooting:
+
+- TIGRE import failure: install CERN/TIGRE through conda channel `ccpi`; do not install PyPI `tigre`.
+- CUDA_VISIBLE_DEVICES mismatch: use logical GPU IDs as seen inside the active shell or Slurm job.
+- Strict residency failure: run `python tools/build_tigre_device_backend.py --preflight-only`, build/install the native `device_tigre` bridge, or set `require_strict_gpu_residency: false` to use `staged_tigre`.
+- GMRES stagnation: increase `gmres_restart` or `gmres_max_iterations`, check geometry, and reduce `rho` if the TV penalty dominates.
+- Projection batch too large: lower `zsharded_admm.projection_batch_size`.
+- Sharded parity failure: run the small TIGRE parity tests and verify the global z offset formula has not been changed.
 
 ## Important Conventions
 

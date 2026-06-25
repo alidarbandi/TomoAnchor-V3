@@ -16,6 +16,7 @@ env/
 .env.*
 .vscode/
 .idea/
+/test.py
 *.local.yaml
 config-*.yaml
 
@@ -23,6 +24,15 @@ config-*.yaml
 build/
 dist/
 *.egg-info/
+*.pyd
+*.so
+*.dll
+*.exp
+*.lib
+*.obj
+*.o
+*.cu.obj
+*.cpp
 
 # App run outputs and reconstruction data
 output/
@@ -50,6 +60,7 @@ reference/
 dark/
 metadata/
 tv_mbir_ct_recon/icon_suggestions/
+tools/TIGRE/
 
 # OS files
 .DS_Store

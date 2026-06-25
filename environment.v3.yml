@@ -1,0 +1,23 @@
+name: tomoanchor-v3
+channels:
+  - ccpi
+  - nvidia
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.10
+  - numpy
+  - scipy
+  - pandas
+  - tifffile
+  - matplotlib
+  - pyyaml
+  - scikit-image
+  - cython
+  - pyqt
+  - pytest
+  - tigre=2.6
+  - cuda-nvcc
+  - pip
+  - pip:
+      - cupy-cuda12x[ctk]

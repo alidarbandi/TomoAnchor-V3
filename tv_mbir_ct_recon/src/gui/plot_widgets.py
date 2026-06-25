@@ -611,6 +611,8 @@ class MetricsPlotWidget(QWidget):
         if not rows:
             self._draw_message("Waiting for MBIR metrics.")
             return
+        solver = _solver_from_rows(rows)
+        v3_solver = _is_v3_solver_key(solver)
         panels = [
             ("objective", "Objective", ACCENT_COLOR, True),
             ("data_residual", "Data residual", "#80D6B6", True),
@@ -623,10 +625,14 @@ class MetricsPlotWidget(QWidget):
             panels.append(("primal_residual", "Primal residual", "#FF8A80", True))
         if _rows_have_finite_values(rows, "dual_residual"):
             panels.append(("dual_residual", "Dual residual", "#F48FB1", True))
-        if _rows_have_finite_values(rows, "cg_residual"):
+        if not v3_solver and _rows_have_finite_values(rows, "cg_residual"):
             panels.append(("cg_residual", "CG residual", "#90CAF9", True))
-        if _rows_have_finite_values(rows, "cg_iterations"):
+        if not v3_solver and _rows_have_positive_values(rows, "cg_iterations"):
             panels.append(("cg_iterations", "CG iterations", "#A5D6A7", False))
+        if v3_solver and _rows_have_finite_values(rows, "gmres_relative_residual"):
+            panels.append(("gmres_relative_residual", "GMRES residual", "#4DD0E1", True))
+        if v3_solver and _rows_have_positive_values(rows, "gmres_iterations"):
+            panels.append(("gmres_iterations", "GMRES iterations", "#C5E1A5", False))
         self._size_canvas_for_plot_grid(
             minimum_width=1120,
             fallback_width=1460,
@@ -1390,7 +1396,7 @@ def _load_metrics_refresh_result(request: _MetricsRefreshRequest) -> _MetricsRef
             status_text=status_text,
             table_note_text=(
                 "Standard MBIR shows solver-specific panels only when those values are available. "
-                "ADMM residual and CG plots appear automatically for ADMM runs."
+                "ADMM residual, CG, and V3 GMRES plots appear automatically when present."
             ),
             rows=rows,
             highlight_index=None,
@@ -1506,6 +1512,13 @@ def _mbir_metric_row_from_object(metric: object, previous_elapsed: float = 0.0) 
         "relative_x_change": getattr(metric, "relative_x_change", getattr(metric, "relative_change", "")),
         "cg_residual": getattr(metric, "cg_residual", ""),
         "cg_iterations": getattr(metric, "cg_iterations", ""),
+        "gmres_relative_residual": getattr(metric, "gmres_relative_residual", ""),
+        "gmres_iterations": getattr(metric, "gmres_iterations", ""),
+        "gmres_restart": getattr(metric, "gmres_restart", ""),
+        "projection_batches": getattr(metric, "projection_batches", ""),
+        "shard_count": getattr(metric, "shard_count", ""),
+        "gpu_count": getattr(metric, "gpu_count", ""),
+        "residency_mode": getattr(metric, "residency_mode", ""),
         "elapsed_s": elapsed,
         "solver": getattr(metric, "solver", ""),
     }
@@ -1553,10 +1566,23 @@ def _rows_have_finite_values(rows: list[dict[str, object]], key: str) -> bool:
     return any(np.isfinite(_to_float(row.get(key))) for row in rows)
 
 
+def _rows_have_positive_values(rows: list[dict[str, object]], key: str) -> bool:
+    return any(_to_float(row.get(key)) > 0.0 for row in rows)
+
+
 def _solver_from_rows(rows: list[dict[str, object]]) -> str:
     if not rows:
         return "unknown"
     return str(rows[-1].get("solver", "unknown") or "unknown").strip().lower()
+
+
+def _is_v3_solver_key(solver: str) -> bool:
+    return str(solver or "").strip().lower() in {
+        "tigre_zsharded_admm_gmres",
+        "zsharded_admm_gmres",
+        "admm_gmres_zsharded",
+        "tomoanchor_v3",
+    }
 
 
 def _solver_display_name_from_key(solver: str) -> str:

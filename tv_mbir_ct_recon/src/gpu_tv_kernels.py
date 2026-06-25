@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 from functools import lru_cache
 from typing import Any
 
@@ -291,3 +292,15 @@ def _volume_n_shape(array: Any) -> tuple[int, tuple[int, int, int]]:
 
 def _grid(n: int) -> tuple[int]:
     return (max(1, (int(n) + _BLOCK_SIZE - 1) // _BLOCK_SIZE),)
+
+
+def _clear_kernel_cache() -> None:
+    try:
+        cache_clear = getattr(_kernel, "cache_clear", None)
+        if callable(cache_clear):
+            cache_clear()
+    except Exception:
+        pass
+
+
+atexit.register(_clear_kernel_cache)

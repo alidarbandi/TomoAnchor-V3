@@ -32,6 +32,13 @@ class ADMMIterationMetrics:
     cg_iterations: int
     elapsed_s: float
     solver: str = "admm"
+    gmres_relative_residual: float = float("nan")
+    gmres_iterations: int = 0
+    gmres_restart: int = 0
+    projection_batches: int = 0
+    shard_count: int = 0
+    gpu_count: int = 0
+    residency_mode: str = ""
 
 
 @dataclass

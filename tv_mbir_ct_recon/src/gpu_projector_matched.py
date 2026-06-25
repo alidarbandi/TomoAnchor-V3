@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
@@ -389,6 +390,8 @@ class MatchedVoxelConeBeamProjectorBackend:
 
     def close(self) -> None:
         self._indices_cache.clear()
+        self._forward_kernel = None
+        self._backproject_kernel = None
 
     def _kernel_args(self, input_dev: Any, indices_dev: Any, output_dev: Any, nidx: int) -> tuple[Any, ...]:
         nz, ny, nx = self.volume_shape
@@ -525,3 +528,13 @@ def _kernels(cp: Any) -> tuple[Any, Any]:
         )
         _KERNELS[key] = cached
     return cached
+
+
+def _clear_kernel_cache() -> None:
+    try:
+        _KERNELS.clear()
+    except Exception:
+        pass
+
+
+atexit.register(_clear_kernel_cache)

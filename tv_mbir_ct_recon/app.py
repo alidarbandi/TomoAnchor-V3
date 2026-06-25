@@ -71,13 +71,21 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--run-mbir-lite", action="store_true", help="Run prior-anchored MBIR-lite from existing fast outputs")
     parser.add_argument("--run-fast-qc", action="store_true", help="Create the fast reconstruction QC report from existing outputs")
     parser.add_argument("--fast-run-folder", type=str, help="Existing run folder to resume for stage-only fast commands")
-    parser.add_argument("--solver", type=str, help="Override MBIR solver, e.g. pdhg_gpu_resident")
+    parser.add_argument("--solver", type=str, help="Override MBIR solver, e.g. pdhg_gpu_resident or tigre_zsharded_admm_gmres")
     parser.add_argument("--gpus", type=str, help="Override GPU selection, e.g. auto, single, or 0,1")
     parser.add_argument("--batch-views", type=str, help="Override GPU-resident projection batch views or 'auto'")
     parser.add_argument("--tv-dual-dtype", type=str, choices=["float16", "float32"], help="Override GPU-resident TV dual dtype")
     parser.add_argument("--checkpoint-every", type=int, help="GPU-resident checkpoint interval")
     parser.add_argument("--preview-every", type=int, help="GPU-resident preview interval")
     parser.add_argument("--cluster-mode", action="store_true", help="Run CLI MBIR in headless cluster mode")
+    parser.add_argument("--z-shards", type=str, help="V3 z-shard count: auto or an integer")
+    parser.add_argument("--v3-residency", type=str, choices=["auto", "staged_tigre", "device_tigre"], help="V3 residency mode")
+    parser.add_argument("--require-strict-gpu-residency", action="store_true", help="Fail unless V3 device_tigre is available")
+    parser.add_argument("--gmres-restart", type=int, help="V3 GMRES restart length")
+    parser.add_argument("--gmres-max-iterations", type=int, help="V3 GMRES maximum inner iterations")
+    parser.add_argument("--gmres-tolerance", type=float, help="V3 GMRES relative tolerance")
+    parser.add_argument("--projection-batch-size", type=int, help="Projection batch size for legacy streaming or V3")
+    parser.add_argument("--runtime-scratch-dir", type=str, help="V3 local scratch directory for cluster runs")
     parser.add_argument("--self-test", action="store_true", help="Run lightweight non-GUI checks")
     return parser.parse_args(argv)
 
@@ -136,9 +144,17 @@ def _apply_cli_overrides(config: AppConfig, args: argparse.Namespace) -> None:
         config.mbir.solver = str(args.solver)
         if str(args.solver).strip().lower() in {"pdhg_gpu_resident", "gpu_resident_pdhg", "resident_pdhg", "gpu_pdhg"}:
             config.gpu_pdhg.enabled = True
+        if str(args.solver).strip().lower() in {
+            "tigre_zsharded_admm_gmres",
+            "zsharded_admm_gmres",
+            "admm_gmres_zsharded",
+            "tomoanchor_v3",
+        }:
+            config.zsharded_admm.enabled = True
     if args.gpus:
         config.gpu.gpu_selector = str(args.gpus)
         config.gpu_pdhg.gpus = str(args.gpus)
+        config.zsharded_admm.gpus = str(args.gpus)
     if args.batch_views:
         text = str(args.batch_views).strip()
         config.gpu_pdhg.batch_views = "auto" if text.lower() == "auto" else int(text)
@@ -151,6 +167,24 @@ def _apply_cli_overrides(config: AppConfig, args: argparse.Namespace) -> None:
         config.gpu_pdhg.preview_every = max(1, int(args.preview_every))
     if args.cluster_mode:
         config.gpu_pdhg.cluster_mode = True
+    if args.z_shards:
+        text = str(args.z_shards).strip()
+        config.zsharded_admm.shard_count = "auto" if text.lower() == "auto" else int(text)
+    if args.v3_residency:
+        config.zsharded_admm.residency_mode = str(args.v3_residency)
+    if args.require_strict_gpu_residency:
+        config.zsharded_admm.require_strict_gpu_residency = True
+    if args.gmres_restart is not None:
+        config.zsharded_admm.gmres_restart = max(1, int(args.gmres_restart))
+    if args.gmres_max_iterations is not None:
+        config.zsharded_admm.gmres_max_iterations = max(1, int(args.gmres_max_iterations))
+    if args.gmres_tolerance is not None:
+        config.zsharded_admm.gmres_tolerance = max(0.0, float(args.gmres_tolerance))
+    if args.projection_batch_size is not None:
+        config.mbir.projection_batch_size = max(1, int(args.projection_batch_size))
+        config.zsharded_admm.projection_batch_size = max(1, int(args.projection_batch_size))
+    if args.runtime_scratch_dir:
+        config.zsharded_admm.runtime_scratch_dir = str(args.runtime_scratch_dir)
 
 
 def _prepare_visible_gui_environment() -> None:

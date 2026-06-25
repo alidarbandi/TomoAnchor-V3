@@ -22,6 +22,7 @@ from ..alignment_center import (
 from ..geometry_tigre import angles_for_tigre, params_from_config
 from ..gpu_pdhg_memory import plan_gpu_pdhg_memory
 from ..gpu_utils import resolve_gpu_selection
+from ..zsharded_memory import plan_zsharded_admm_memory
 from ..io_utils import crop_2d, estimate_stack_memory_gb, read_tiff_float32, save_stack_folder
 from ..metadata_zeiss import (
     ANGLE_HINTS,
@@ -599,11 +600,12 @@ class TVMBIRMainWindow(QMainWindow):
         solver = _normalize_solver_name(self.mbir_solver.currentText())
         memory_mode = str(self.memory_mode.currentText() or "auto").strip().lower()
         gpu_resident = solver == "pdhg_gpu_resident"
+        v3_solver = solver == "tigre_zsharded_admm_gmres"
         auto_solver = solver == "auto"
         admm_solver = solver == "admm"
         pdhg_low_memory = solver == "pdhg_low_memory"
         subset_tv = solver == "streaming_subset_tv"
-        legacy_solver = not gpu_resident
+        legacy_solver = not gpu_resident and not v3_solver
         admm_possible = auto_solver or admm_solver
 
         for key in (
@@ -619,11 +621,26 @@ class TVMBIRMainWindow(QMainWindow):
         ):
             self._set_mbir_row_visible(key, gpu_resident)
 
-        for key in ("rho", "cg_iterations", "tolerance_primal", "tolerance_dual", "cg_tolerance"):
+        for key in (
+            "v3_shard_count",
+            "v3_residency_mode",
+            "v3_strict_residency",
+            "v3_gmres_restart",
+            "v3_gmres_max_iterations",
+            "v3_gmres_tolerance",
+            "v3_checkpoint_every",
+            "v3_preview_every",
+        ):
+            self._set_mbir_row_visible(key, v3_solver)
+
+        self._set_mbir_row_visible("rho", admm_possible or v3_solver)
+        for key in ("cg_iterations", "tolerance_primal", "tolerance_dual", "cg_tolerance"):
             self._set_mbir_row_visible(key, admm_possible)
 
-        self._set_mbir_row_visible("admm_iterations", legacy_solver)
-        if admm_solver:
+        self._set_mbir_row_visible("admm_iterations", legacy_solver or v3_solver)
+        if v3_solver:
+            self._set_mbir_row_label("admm_iterations", "V3 ADMM iterations")
+        elif admm_solver:
             self._set_mbir_row_label("admm_iterations", "ADMM iterations")
         elif pdhg_low_memory:
             self._set_mbir_row_label("admm_iterations", "PDHG iterations")
@@ -635,7 +652,9 @@ class TVMBIRMainWindow(QMainWindow):
         self._set_mbir_row_visible("pdhg_dual_dtype", gpu_resident or pdhg_low_memory or auto_solver)
         self._set_mbir_row_visible("subset_tv_step_safety", subset_tv or auto_solver)
         self._set_mbir_row_visible("memory_mode", legacy_solver)
-        projection_batch_visible = legacy_solver and memory_mode in {"auto", "projection_streaming", "ordered_subsets"}
+        projection_batch_visible = v3_solver or (
+            legacy_solver and memory_mode in {"auto", "projection_streaming", "ordered_subsets"}
+        )
         self._set_mbir_row_visible("projection_batch_size", projection_batch_visible)
         self._set_mbir_row_visible("ordered_subset_count", admm_possible and memory_mode == "ordered_subsets")
 
@@ -1022,7 +1041,14 @@ class TVMBIRMainWindow(QMainWindow):
         self.positivity.setChecked(True)
         self.tv_epsilon = self._double(0.0, 1.0, 1e-8, 12)
         self.mbir_solver = QComboBox()
-        self.mbir_solver.addItems(["pdhg_gpu_resident", "auto", "admm", "pdhg_low_memory", "streaming_subset_tv"])
+        self.mbir_solver.addItems([
+            "pdhg_gpu_resident",
+            "tigre_zsharded_admm_gmres",
+            "auto",
+            "admm",
+            "pdhg_low_memory",
+            "streaming_subset_tv",
+        ])
         self.memory_mode = QComboBox()
         self.memory_mode.addItems(["auto", "full_gpu", "distributed_full_data", "projection_streaming", "ordered_subsets"])
         self.mbir_binning_y = self._spin(1, 16, 1)
@@ -1044,6 +1070,17 @@ class TVMBIRMainWindow(QMainWindow):
         self.gpu_pdhg_require_residency.setChecked(True)
         self.gpu_pdhg_nccl = QCheckBox("Use NCCL for multi-GPU")
         self.gpu_pdhg_nccl.setChecked(True)
+        self.v3_shard_count = QComboBox()
+        self.v3_shard_count.setEditable(True)
+        self.v3_shard_count.addItems(["auto", "1", "2", "4", "8"])
+        self.v3_residency_mode = QComboBox()
+        self.v3_residency_mode.addItems(["auto", "staged_tigre", "device_tigre"])
+        self.v3_strict_residency = QCheckBox("Require strict GPU residency")
+        self.v3_gmres_restart = self._spin(1, 1000, 12)
+        self.v3_gmres_max_iterations = self._spin(1, 10000, 30)
+        self.v3_gmres_tolerance = self._double(1e-12, 1.0, 1e-4, 10)
+        self.v3_checkpoint_every = self._spin(1, 100000, 1)
+        self.v3_preview_every = self._spin(1, 100000, 1)
         self.use_gpu = QCheckBox("Use TIGRE GPU acceleration")
         self.use_gpu.setChecked(True)
         self.gpu_selector = QLineEdit("auto")
@@ -1079,6 +1116,14 @@ class TVMBIRMainWindow(QMainWindow):
         self._add_mbir_row(layout, "gpu_pdhg_memory_safety", "GPU PDHG memory safety", self.gpu_pdhg_memory_safety)
         self._add_mbir_row(layout, "gpu_pdhg_require_residency", None, self.gpu_pdhg_require_residency)
         self._add_mbir_row(layout, "gpu_pdhg_nccl", None, self.gpu_pdhg_nccl)
+        self._add_mbir_row(layout, "v3_shard_count", "V3 z-shards", self.v3_shard_count)
+        self._add_mbir_row(layout, "v3_residency_mode", "V3 residency", self.v3_residency_mode)
+        self._add_mbir_row(layout, "v3_strict_residency", None, self.v3_strict_residency)
+        self._add_mbir_row(layout, "v3_gmres_restart", "V3 GMRES restart", self.v3_gmres_restart)
+        self._add_mbir_row(layout, "v3_gmres_max_iterations", "V3 GMRES max iter.", self.v3_gmres_max_iterations)
+        self._add_mbir_row(layout, "v3_gmres_tolerance", "V3 GMRES tolerance", self.v3_gmres_tolerance)
+        self._add_mbir_row(layout, "v3_checkpoint_every", "V3 checkpoint every", self.v3_checkpoint_every)
+        self._add_mbir_row(layout, "v3_preview_every", "V3 preview every", self.v3_preview_every)
         self._add_mbir_row(layout, "use_gpu", None, self.use_gpu)
         self._add_mbir_row(layout, "gpu_selector", "GPU selection", self.gpu_selector)
         self._add_mbir_row(layout, "gpu_id", "Primary GPU ID", self.gpu_id)
@@ -1305,6 +1350,23 @@ class TVMBIRMainWindow(QMainWindow):
         cfg.gpu_pdhg.memory_safety_fraction = self.gpu_pdhg_memory_safety.value()
         cfg.gpu_pdhg.require_true_residency = self.gpu_pdhg_require_residency.isChecked()
         cfg.gpu_pdhg.nccl_enabled = self.gpu_pdhg_nccl.isChecked()
+        cfg.zsharded_admm.enabled = _normalize_solver_name(cfg.mbir.solver) == "tigre_zsharded_admm_gmres"
+        shard_text = self.v3_shard_count.currentText().strip() or "auto"
+        cfg.zsharded_admm.shard_count = "auto" if shard_text.lower() == "auto" else int(shard_text)
+        cfg.zsharded_admm.residency_mode = self.v3_residency_mode.currentText()
+        cfg.zsharded_admm.require_strict_gpu_residency = self.v3_strict_residency.isChecked()
+        cfg.zsharded_admm.projection_batch_size = self.projection_batch_size.value()
+        cfg.zsharded_admm.lambda_tv = cfg.mbir.lambda_tv
+        cfg.zsharded_admm.rho = cfg.mbir.rho
+        cfg.zsharded_admm.tv_epsilon = cfg.mbir.tv_epsilon
+        cfg.zsharded_admm.positivity = cfg.mbir.positivity
+        cfg.zsharded_admm.max_admm_iterations = cfg.mbir.max_admm_iterations
+        cfg.zsharded_admm.gmres_restart = self.v3_gmres_restart.value()
+        cfg.zsharded_admm.gmres_max_iterations = self.v3_gmres_max_iterations.value()
+        cfg.zsharded_admm.gmres_tolerance = self.v3_gmres_tolerance.value()
+        cfg.zsharded_admm.checkpoint_every = self.v3_checkpoint_every.value()
+        cfg.zsharded_admm.preview_every = self.v3_preview_every.value()
+        cfg.zsharded_admm.gpus = self.gpu_selector.text().strip() or "auto"
         cfg.gpu.use_gpu = self.use_gpu.isChecked()
         cfg.gpu.gpu_selector = self.gpu_selector.text().strip() or "auto"
         cfg.gpu.gpu_id = self.gpu_id.value()
@@ -1426,6 +1488,14 @@ class TVMBIRMainWindow(QMainWindow):
         self.gpu_pdhg_memory_safety.setValue(cfg.gpu_pdhg.memory_safety_fraction)
         self.gpu_pdhg_require_residency.setChecked(cfg.gpu_pdhg.require_true_residency)
         self.gpu_pdhg_nccl.setChecked(cfg.gpu_pdhg.nccl_enabled)
+        self.v3_shard_count.setCurrentText(str(cfg.zsharded_admm.shard_count))
+        self.v3_residency_mode.setCurrentText(cfg.zsharded_admm.residency_mode)
+        self.v3_strict_residency.setChecked(cfg.zsharded_admm.require_strict_gpu_residency)
+        self.v3_gmres_restart.setValue(cfg.zsharded_admm.gmres_restart)
+        self.v3_gmres_max_iterations.setValue(cfg.zsharded_admm.gmres_max_iterations)
+        self.v3_gmres_tolerance.setValue(cfg.zsharded_admm.gmres_tolerance)
+        self.v3_checkpoint_every.setValue(cfg.zsharded_admm.checkpoint_every)
+        self.v3_preview_every.setValue(cfg.zsharded_admm.preview_every)
         self.use_gpu.setChecked(cfg.gpu.use_gpu)
         self.gpu_selector.setText(cfg.gpu.gpu_selector or "auto")
         self.gpu_id.setValue(cfg.gpu.gpu_id)
@@ -2729,9 +2799,12 @@ class TVMBIRMainWindow(QMainWindow):
         if self._device_monitor_runtime_logging_enabled:
             self._poll_device_monitor()
         if run_mbir:
+            normalized_solver = _normalize_solver_name(cfg.mbir.solver)
             mbir_max_iterations = (
                 cfg.gpu_pdhg.max_iterations
-                if _normalize_solver_name(cfg.mbir.solver) == "pdhg_gpu_resident"
+                if normalized_solver == "pdhg_gpu_resident"
+                else int(cfg.zsharded_admm.max_admm_iterations)
+                if normalized_solver == "tigre_zsharded_admm_gmres" and cfg.zsharded_admm.max_admm_iterations is not None
                 else cfg.mbir.max_admm_iterations
             )
             self._prepare_live_mbir_monitor(
@@ -2954,6 +3027,18 @@ class TVMBIRMainWindow(QMainWindow):
                 min_free_vram_gb=runtime.selected_gpu_min_free_gb,
             )
             lines.extend(["", *resident_plan.report_lines()])
+        if _normalize_solver_name(cfg.mbir.solver) == "tigre_zsharded_admm_gmres":
+            v3_plan = plan_zsharded_admm_memory(
+                volume_shape,
+                detector_shape,
+                projection_count,
+                projection_batch_size=int(cfg.zsharded_admm.projection_batch_size),
+                shard_count=cfg.zsharded_admm.shard_count,
+                gpu_count=runtime.selected_gpu_count,
+                residency_mode=str(cfg.zsharded_admm.residency_mode),
+                gmres_restart=int(cfg.zsharded_admm.gmres_restart),
+            )
+            lines.extend(["", *v3_plan.report_lines()])
         return lines
 
     def _mbir_lite_memory_overview_lines(
@@ -3109,26 +3194,93 @@ class TVMBIRMainWindow(QMainWindow):
     def _estimate_anchor_views_for_mbir_lite(self, cfg: AppConfig) -> tuple[int, int, list[str]]:
         if not cfg.anchors.enabled:
             return 0, 0, ["Anchor dataset disabled: MBIR-lite estimate uses main projections only."]
-        if not cfg.anchors.input.projection_folder or not cfg.anchors.input.metadata_path:
-            raise ValueError("Anchor projection folder and anchor metadata CSV are required for an MBIR-lite memory estimate.")
-        frame = load_metadata_csv(find_metadata_csv(cfg.anchors.input.metadata_path))
-        columns = [str(column) for column in frame.columns]
-        validation = validate_metadata(
-            frame,
-            cfg.anchors.input.projection_folder,
-            cfg.anchors.metadata.filename_column or suggest_column(columns, FILENAME_HINTS),
-            cfg.anchors.metadata.angle_column or suggest_column(columns, ANGLE_HINTS),
-            cfg.anchors.metadata.angle_rad_column or suggest_optional_column(columns, ANGLE_RAD_HINTS),
-            cfg.anchors.metadata.x_shift_column or suggest_optional_column(columns, X_SHIFT_HINTS),
-            cfg.anchors.metadata.y_shift_column or suggest_optional_column(columns, Y_SHIFT_HINTS),
-            remove_duplicate_endpoint=cfg.anchors.metadata.remove_duplicate_endpoint,
-            reverse_angle_order=cfg.anchors.metadata.reverse_angle_order,
+        projection_folder = str(cfg.anchors.input.projection_folder or "").strip()
+        metadata_path = str(cfg.anchors.input.metadata_path or "").strip()
+        if not projection_folder and not metadata_path:
+            return 0, 0, [
+                "Anchor dataset enabled, but no anchor metadata or projection folder is configured.",
+                "MBIR-lite estimate uses main projections only; Standard MBIR estimate is unaffected.",
+            ]
+        if metadata_path:
+            try:
+                metadata_csv = find_metadata_csv(metadata_path)
+                frame = load_metadata_csv(metadata_csv)
+            except Exception as exc:
+                file_count = self._count_anchor_projection_files_for_estimate(projection_folder)
+                if file_count > 0:
+                    return self._anchor_split_memory_counts(
+                        cfg,
+                        file_count,
+                        [
+                            f"Anchor metadata could not be read ({exc}); using {file_count} projection files for an approximate MBIR-lite estimate.",
+                            "Anchor split counts are approximate because metadata endpoint removal could not be applied.",
+                        ],
+                    )
+                return 0, 0, [
+                    f"Anchor metadata could not be read ({exc}).",
+                    "MBIR-lite estimate uses main projections only; Standard MBIR estimate is unaffected.",
+                ]
+            if projection_folder:
+                columns = [str(column) for column in frame.columns]
+                try:
+                    validation = validate_metadata(
+                        frame,
+                        projection_folder,
+                        cfg.anchors.metadata.filename_column or suggest_column(columns, FILENAME_HINTS),
+                        cfg.anchors.metadata.angle_column or suggest_column(columns, ANGLE_HINTS),
+                        cfg.anchors.metadata.angle_rad_column or suggest_optional_column(columns, ANGLE_RAD_HINTS),
+                        cfg.anchors.metadata.x_shift_column or suggest_optional_column(columns, X_SHIFT_HINTS),
+                        cfg.anchors.metadata.y_shift_column or suggest_optional_column(columns, Y_SHIFT_HINTS),
+                        remove_duplicate_endpoint=cfg.anchors.metadata.remove_duplicate_endpoint,
+                        reverse_angle_order=cfg.anchors.metadata.reverse_angle_order,
+                    )
+                    lines = [f"Anchor metadata used for estimate: {metadata_csv}"]
+                    if validation.duplicate_filenames:
+                        lines.append(
+                            f"Anchor metadata warning: duplicate filenames are present; first examples {validation.duplicate_filenames[:10]}"
+                        )
+                    if validation.missing_files:
+                        lines.append(
+                            f"Anchor metadata warning: {len(validation.missing_files)} projection files are missing; first examples {validation.missing_files[:10]}"
+                        )
+                    lines.extend(f"Anchor metadata warning: {warning}" for warning in validation.warnings)
+                    return self._anchor_split_memory_counts(cfg, len(validation.records), lines)
+                except Exception as exc:
+                    total = len(frame)
+                    return self._anchor_split_memory_counts(
+                        cfg,
+                        total,
+                        [
+                            f"Anchor metadata could not be fully validated ({exc}); using {total} metadata rows for an approximate MBIR-lite estimate.",
+                            "Anchor split counts are approximate because projection files were not validated.",
+                        ],
+                    )
+            total = len(frame)
+            return self._anchor_split_memory_counts(
+                cfg,
+                total,
+                [
+                    f"Anchor projection folder is not set; using {total} anchor metadata rows for an approximate MBIR-lite estimate.",
+                    "Anchor projection files were not validated; Standard MBIR estimate is unaffected.",
+                ],
+            )
+        file_count = self._count_anchor_projection_files_for_estimate(projection_folder)
+        if file_count <= 0:
+            return 0, 0, [
+                "Anchor projection folder has no readable .tif/.tiff projection files for estimation.",
+                "MBIR-lite estimate uses main projections only; Standard MBIR estimate is unaffected.",
+            ]
+        return self._anchor_split_memory_counts(
+            cfg,
+            file_count,
+            [
+                f"Anchor metadata path is not set; using {file_count} anchor projection files for an approximate MBIR-lite estimate.",
+                "Anchor split counts are approximate because metadata endpoint removal could not be applied.",
+            ],
         )
-        if validation.duplicate_filenames:
-            raise ValueError(f"Duplicate anchor projection filenames in metadata: {validation.duplicate_filenames[:10]}")
-        if validation.missing_files:
-            raise FileNotFoundError(f"Missing anchor projection files: {validation.missing_files[:10]}")
-        total = len(validation.records)
+
+    def _anchor_split_memory_counts(self, cfg: AppConfig, total: int, lines: list[str]) -> tuple[int, int, list[str]]:
+        total = max(0, int(total))
         tune = min(max(0, int(cfg.anchors.split.tune_count)), total)
         qc = min(max(0, int(cfg.anchors.split.qc_count)), max(0, total - tune))
         remaining = max(0, total - tune - qc)
@@ -3139,10 +3291,23 @@ class TVMBIRMainWindow(QMainWindow):
         if cfg.anchors.split.use_qc_anchors_in_final:
             final += qc
         return total, final, [
+            *lines,
             f"Anchor split estimate: recon={recon}, tune={tune}, qc={qc}.",
             f"Use tune anchors in MBIR-lite: {bool(cfg.anchors.split.use_tune_anchors_in_final)}",
             f"Use QC anchors in MBIR-lite: {bool(cfg.anchors.split.use_qc_anchors_in_final)}",
         ]
+
+    def _count_anchor_projection_files_for_estimate(self, projection_folder: str) -> int:
+        if not projection_folder:
+            return 0
+        folder = Path(projection_folder)
+        if not folder.exists() or not folder.is_dir():
+            return 0
+        suffixes = {".tif", ".tiff"}
+        try:
+            return sum(1 for path in folder.iterdir() if path.is_file() and path.suffix.lower() in suffixes)
+        except OSError:
+            return 0
 
     def _confirm_mbir_memory_budget(self, cfg: AppConfig) -> bool:
         if self.validation is None:
@@ -3223,6 +3388,7 @@ class TVMBIRMainWindow(QMainWindow):
             if system_info is not None and effective_solver == "pdhg_low_memory" and low_memory_cpu_gb > 0.65 * system_info.total_gb:
                 effective_solver = "streaming_subset_tv"
         resident_mode = effective_solver == "pdhg_gpu_resident"
+        v3_mode = effective_solver == "tigre_zsharded_admm_gmres"
         resident_plan = None
         if resident_mode:
             resident_plan = plan_gpu_pdhg_memory(
@@ -3232,11 +3398,25 @@ class TVMBIRMainWindow(QMainWindow):
                 gpu_count=selected_gpu_count,
                 min_free_vram_gb=selected_gpu_min_free_gb,
             )
+        v3_plan = None
+        if v3_mode:
+            v3_plan = plan_zsharded_admm_memory(
+                volume_shape,
+                detector_shape,
+                projection_count,
+                projection_batch_size=int(cfg.zsharded_admm.projection_batch_size),
+                shard_count=cfg.zsharded_admm.shard_count,
+                gpu_count=selected_gpu_count,
+                residency_mode=str(cfg.zsharded_admm.residency_mode),
+                gmres_restart=int(cfg.zsharded_admm.gmres_restart),
+            )
         operator_memory_mode = cfg.mbir.memory_mode
         if effective_solver in {"pdhg_low_memory", "streaming_subset_tv"} and cfg.mbir.memory_mode == "ordered_subsets":
             operator_memory_mode = "projection_streaming"
         if resident_mode:
             operator_memory_mode = "gpu_resident_internal"
+        if v3_mode:
+            operator_memory_mode = str(cfg.zsharded_admm.residency_mode)
         distributed_mode_notes: list[str] = []
         if requested_memory_mode == "distributed_full_data":
             distributed_mode_notes.extend(
@@ -3315,6 +3495,17 @@ class TVMBIRMainWindow(QMainWindow):
                     "The legacy MBIR memory mode does not drive the resident solver loop; resident PDHG uses GPU PDHG batch views and memory safety.",
                     "Legacy ADMM/CG CPU working arrays are not allocated for pdhg_gpu_resident.",
                     *resident_plan.report_lines(),
+                ]
+            )
+        if v3_plan is not None:
+            lines.extend(
+                [
+                    "",
+                    "TIGRE z-sharded ADMM-GMRES preflight",
+                    "-------------------------------------",
+                    "V3 preserves TIGRE Ax/matched Atb physics and globally couples z-shards through summed projections.",
+                    "device_tigre requires the TomoAnchor native CuPy device-pointer bridge; otherwise strict residency fails closed.",
+                    *v3_plan.report_lines(),
                 ]
             )
         lines.extend(gpu_selection.warnings)
@@ -3672,6 +3863,9 @@ class TVMBIRMainWindow(QMainWindow):
     def _mbir_progress_update(self, payload: object) -> None:
         if not isinstance(payload, dict):
             return
+        if payload.get("kind") == "gmres_progress":
+            self._mbir_gmres_progress_update(payload)
+            return
         if payload.get("kind") == "cg_progress":
             self._mbir_cg_progress_update(payload)
             return
@@ -3750,6 +3944,24 @@ class TVMBIRMainWindow(QMainWindow):
         self.mbir_iteration_label.setText(f"{solver_label} {admm_iteration} / {self._mbir_max_iterations}")
         self.mbir_cg_label.setText(f"CG {cg_iteration}/{cg_max_iterations} in progress | residual {cg_residual:.3e}")
         self.mbir_time_label.setText(f"Elapsed {_format_seconds(elapsed)} | inner CG in progress")
+
+    def _mbir_gmres_progress_update(self, payload: dict[str, object]) -> None:
+        solver = str(payload.get("solver") or "tigre_zsharded_admm_gmres")
+        solver_label = _solver_display_name(solver)
+        admm_iteration = max(1, int(payload.get("admm_iteration") or 1))
+        max_iterations = int(payload.get("max_admm_iterations") or self._mbir_max_iterations or admm_iteration)
+        self._mbir_max_iterations = max(1, max_iterations)
+        self.progress_bar.setRange(0, self._mbir_max_iterations)
+        self.progress_bar.setValue(min(max(admm_iteration - 1, 0), self.progress_bar.maximum()))
+        gmres_iteration = max(0, int(payload.get("gmres_iteration") or 0))
+        gmres_max_iterations = max(1, int(payload.get("gmres_max_iterations") or 1))
+        gmres_residual = float(payload.get("gmres_relative_residual") or 0.0)
+        elapsed = float(payload.get("elapsed_s") or 0.0)
+        self.mbir_iteration_label.setText(f"{solver_label} {admm_iteration} / {self._mbir_max_iterations}")
+        self.mbir_cg_label.setText(
+            f"GMRES {gmres_iteration}/{gmres_max_iterations} in progress | relative residual {gmres_residual:.3e}"
+        )
+        self.mbir_time_label.setText(f"Elapsed {_format_seconds(elapsed)} | inner GMRES in progress")
 
     def _worker_success(self, result) -> None:
         self._last_result = result
@@ -3976,6 +4188,8 @@ def _normalize_solver_name(value: str) -> str:
         return "pdhg_low_memory"
     if solver in {"pdhg_gpu_resident", "gpu_resident_pdhg", "resident_pdhg", "gpu_pdhg"}:
         return "pdhg_gpu_resident"
+    if solver in {"tigre_zsharded_admm_gmres", "zsharded_admm_gmres", "admm_gmres_zsharded", "tomoanchor_v3"}:
+        return "tigre_zsharded_admm_gmres"
     if solver in {"subset_tv", "streaming_subset_tv", "os_tv", "os_tv_low_memory", "sart_tv"}:
         return "streaming_subset_tv"
     if solver in {"anchored_streaming_subset_tv", "mbir_lite", "fast_mbir_lite"}:
@@ -3993,6 +4207,8 @@ def _solver_display_name(value: str) -> str:
         return "Subset-TV"
     if solver == "pdhg_gpu_resident":
         return "GPU-resident PDHG"
+    if solver == "tigre_zsharded_admm_gmres":
+        return "TIGRE z-sharded ADMM-GMRES"
     if solver == "anchored_streaming_subset_tv":
         return "MBIR-lite"
     if solver == "auto":
@@ -4010,6 +4226,12 @@ def _solver_detail_text(solver: str, metric: object) -> str:
         return "Streaming projection-batch TV update | CG not used"
     if normalized == "pdhg_gpu_resident":
         return "Exact GPU-resident PDHG | CG not used"
+    if normalized == "tigre_zsharded_admm_gmres":
+        residual = getattr(metric, "gmres_relative_residual", float("nan"))
+        iterations = getattr(metric, "gmres_iterations", 0)
+        restart = getattr(metric, "gmres_restart", 0)
+        mode = getattr(metric, "residency_mode", "")
+        return f"GMRES {int(iterations)} iter. | restart {int(restart)} | residual {float(residual):.3e} | {mode}"
     if normalized == "anchored_streaming_subset_tv":
         qc = getattr(metric, "qc_anchor_residual", float("nan"))
         return f"Anchored subset update | QC residual {float(qc):.3e}"

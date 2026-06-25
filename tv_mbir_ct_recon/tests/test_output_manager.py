@@ -7,6 +7,7 @@ import numpy as np
 from src.admm_tv_mbir import ADMMIterationMetrics
 from src.metrics import write_metrics_csv
 from src.output_manager import OutputManager
+from src.plotting import save_metrics_plots
 
 
 def test_save_volume_outputs_can_skip_tif(tmp_path) -> None:
@@ -45,3 +46,54 @@ def test_write_metrics_csv_adds_monitoring_columns(tmp_path) -> None:
     assert rows[0]["iteration"] == "1"
     assert "data_residual" in rows[0]
     assert "iteration_time_s" in rows[0]
+
+
+def test_save_metrics_plots_includes_v3_gmres_outputs(tmp_path) -> None:
+    metrics = [
+        ADMMIterationMetrics(
+            iteration=1,
+            objective=5.0,
+            data_fidelity=4.5,
+            tv_term=1.0,
+            primal_residual=0.1,
+            dual_residual=0.05,
+            relative_x_change=0.01,
+            cg_residual=float("nan"),
+            cg_iterations=0,
+            elapsed_s=2.0,
+            solver="tigre_zsharded_admm_gmres",
+            gmres_relative_residual=2e-3,
+            gmres_iterations=7,
+            gmres_restart=12,
+            projection_batches=3,
+            shard_count=4,
+            gpu_count=1,
+            residency_mode="staged_tigre",
+        ),
+        ADMMIterationMetrics(
+            iteration=2,
+            objective=4.0,
+            data_fidelity=3.2,
+            tv_term=0.8,
+            primal_residual=0.06,
+            dual_residual=0.03,
+            relative_x_change=0.004,
+            cg_residual=float("nan"),
+            cg_iterations=0,
+            elapsed_s=4.5,
+            solver="tigre_zsharded_admm_gmres",
+            gmres_relative_residual=8e-4,
+            gmres_iterations=5,
+            gmres_restart=12,
+            projection_batches=3,
+            shard_count=4,
+            gpu_count=1,
+            residency_mode="staged_tigre",
+        ),
+    ]
+    saved = save_metrics_plots(tmp_path, metrics)
+    saved_names = {path.name for path in saved}
+    assert "gmres_residual_plot.png" in saved_names
+    assert "gmres_iterations_plot.png" in saved_names
+    assert "dual_residual_plot.png" in saved_names
+    assert all(path.exists() for path in saved)

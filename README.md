@@ -1,8 +1,10 @@
-# TomoAnchor V2.0 GPU Based
+# TomoAnchor V3 GPU Based
 
-TomoAnchor V2.0 is a Zeiss Versa cone-beam CT reconstruction application with a desktop GUI, YAML/CLI workflows, legacy TIGRE FDK/MBIR support, fast anchor-guided MBIR-lite, and a second-generation GPU-resident PDHG solver path.
+TomoAnchor V3 is a Zeiss Versa cone-beam CT reconstruction application with a desktop GUI, YAML/CLI workflows, TIGRE FDK/MBIR support, fast anchor-guided MBIR-lite, the V2 GPU-resident PDHG solver path, and a new TIGRE-physics z-sharded ADMM-GMRES solver.
 
-The root launcher is `mbir.py`. The implementation lives under `tv_mbir_ct_recon/`.
+The root launchers are `mbir.py`, `tomoanchor_gpu_pdhg.py`, and `tomoanchor_gpu_v3.py`. The implementation lives under `tv_mbir_ct_recon/`.
+
+For setup instructions, CUDA/TIGRE requirements, and `device_tigre` build steps, see [INSTALLATION.md](INSTALLATION.md).
 
 ## What Is Included
 
@@ -11,10 +13,41 @@ The root launcher is `mbir.py`. The implementation lives under `tv_mbir_ct_recon
 - TIGRE FDK reconstruction and FDK filter sweeps.
 - Legacy TV-MBIR solvers: `auto`, `admm`, `pdhg_low_memory`, and `streaming_subset_tv`.
 - New V2 solver: `pdhg_gpu_resident`.
+- New V3 solver: `tigre_zsharded_admm_gmres`.
 - Fast anchor-guided workflow with FDK sweep, conservative TV prior, confidence map, MBIR-lite, and held-out QC reports.
 - GUI panels for validation, progress, metrics, device monitor, preview slices, and tomogram inspection.
 - Headless cluster entry point for GPU-resident PDHG: `tomoanchor_gpu_pdhg.py`.
+- Headless cluster entry point for V3 TIGRE z-sharded ADMM-GMRES: `tomoanchor_gpu_v3.py`.
 - Slurm examples under `tv_mbir_ct_recon/examples/slurm/`.
+
+## V3 TIGRE Z-Sharded ADMM-GMRES
+
+Use `mbir.solver: tigre_zsharded_admm_gmres` for the V3 solver. V3 returns to TIGRE reconstruction physics: forward projection uses TIGRE `Ax`, and backprojection uses TIGRE matched `Atb`. Because that pair may be unmatched numerically, the ADMM x-update uses restarted GMRES rather than CG.
+
+V3 splits the volume only along z. It never reconstructs slabs independently. Each matvec computes the global projection first:
+
+```text
+y = sum_s A_s x_s
+out_s = B_s W^2 y + rho (G^T G x)_s
+```
+
+Residency modes:
+
+- `staged_tigre`: production default today. It uses stock TIGRE NumPy wrappers with pinned/staged host buffers where available. This preserves TIGRE physics but is not strict GPU-resident.
+- `device_tigre`: strict CuPy/device-pointer backend. It keeps V3 solver arrays on GPU and calls TIGRE CUDA kernels through the TomoAnchor native bridge. On each machine/env, first run `python tools/build_tigre_device_backend.py --preflight-only`, then `python tools/build_tigre_device_backend.py --tigre-source tools/TIGRE`.
+- `auto`: uses `device_tigre` only when available, otherwise `staged_tigre` unless strict residency is required.
+
+Local example:
+
+```powershell
+python tomoanchor_gpu_v3.py --config tv_mbir_ct_recon/examples/zsharded_admm_a5000.yaml --solver tigre_zsharded_admm_gmres --gpus 0,1
+```
+
+Cluster example:
+
+```powershell
+sbatch cluster_templates/alliance_h100_tomoanchor_v3.sbatch
+```
 
 ## Current GPU-Resident Solver Status
 
@@ -75,9 +108,11 @@ Do not install the unrelated PyPI package named `tigre`; use CERN/TIGRE from con
 Install Miniconda or Anaconda first. Then from the repository root:
 
 ```powershell
-conda env create -f tv_mbir_ct_recon/environment.yml
-conda activate tomogram-recon
+conda env create -f environment.v3.yml
+conda activate tomoanchor-v3
 ```
+
+Do not install the unrelated PyPI package named `tigre`; use CERN/TIGRE from conda channel `ccpi`.
 
 Install the CUDA-matched CuPy package for the resident GPU solver:
 

@@ -42,17 +42,22 @@ GUI_AVAILABLE = _qt_probe_succeeds()
 pytestmark = pytest.mark.skipif(not GUI_AVAILABLE, reason="Qt GUI runtime is unavailable in this environment.")
 
 if GUI_AVAILABLE:
+    from src.admm_tv_mbir import ADMMIterationMetrics
+    from src.config import AppConfig
     from src.gui.main_window import CollapsibleSection, TVMBIRMainWindow
-    from src.gui.plot_widgets import MetricsPlotWidget, _load_preview_image_cached, _read_csv_rows_cached
+    from src.gui.plot_widgets import MetricsPlotWidget, _load_preview_image_cached, _mbir_metric_row_from_object, _read_csv_rows_cached
     from src.gui.preview_widgets import HistogramLevelWidget, TomogramViewWidget
     from src.gui.qt_compat import QApplication, QWidget
 else:
-    CollapsibleSection = TVMBIRMainWindow = MetricsPlotWidget = HistogramLevelWidget = TomogramViewWidget = QApplication = QWidget = None
+    ADMMIterationMetrics = AppConfig = CollapsibleSection = TVMBIRMainWindow = MetricsPlotWidget = HistogramLevelWidget = TomogramViewWidget = QApplication = QWidget = None
 
     def _load_preview_image_cached(*_args, **_kwargs):
         raise RuntimeError("Qt GUI runtime is unavailable.")
 
     def _read_csv_rows_cached(*_args, **_kwargs):
+        raise RuntimeError("Qt GUI runtime is unavailable.")
+
+    def _mbir_metric_row_from_object(*_args, **_kwargs):
         raise RuntimeError("Qt GUI runtime is unavailable.")
 
 
@@ -116,6 +121,66 @@ def test_metrics_polling_toggle_controls_timer(monkeypatch) -> None:
     widget.set_polling_enabled(True)
     assert widget._poll_timer.isActive()
     widget.close()
+
+
+def test_live_mbir_metric_rows_include_v3_solver_columns() -> None:
+    metric = ADMMIterationMetrics(
+        iteration=1,
+        objective=5.0,
+        data_fidelity=4.5,
+        tv_term=1.0,
+        primal_residual=0.1,
+        dual_residual=0.05,
+        relative_x_change=0.01,
+        cg_residual=float("nan"),
+        cg_iterations=0,
+        elapsed_s=2.0,
+        solver="tigre_zsharded_admm_gmres",
+        gmres_relative_residual=2e-3,
+        gmres_iterations=7,
+        gmres_restart=12,
+        projection_batches=3,
+        shard_count=4,
+        gpu_count=1,
+        residency_mode="staged_tigre",
+    )
+    row = _mbir_metric_row_from_object(metric)
+    assert row["gmres_relative_residual"] == 2e-3
+    assert row["gmres_iterations"] == 7
+    assert row["gmres_restart"] == 12
+    assert row["projection_batches"] == 3
+    assert row["shard_count"] == 4
+    assert row["gpu_count"] == 1
+    assert row["residency_mode"] == "staged_tigre"
+
+
+def test_anchor_memory_estimate_uses_main_only_when_anchor_inputs_missing() -> None:
+    cfg = AppConfig()
+    cfg.anchors.enabled = True
+
+    total, final, lines = TVMBIRMainWindow._estimate_anchor_views_for_mbir_lite(object(), cfg)
+
+    assert total == 0
+    assert final == 0
+    assert any("Standard MBIR estimate is unaffected" in line for line in lines)
+
+
+def test_anchor_memory_estimate_uses_metadata_count_without_projection_folder(tmp_path) -> None:
+    metadata = tmp_path / "anchors.csv"
+    metadata.write_text("filename,angle_deg\na.tif,0\nb.tif,90\nc.tif,180\n", encoding="utf-8")
+    cfg = AppConfig()
+    cfg.anchors.enabled = True
+    cfg.anchors.input.metadata_path = str(metadata)
+    cfg.anchors.split.tune_count = 1
+    cfg.anchors.split.qc_count = 1
+    cfg.anchors.split.use_tune_anchors_in_final = True
+    cfg.anchors.split.use_qc_anchors_in_final = False
+
+    total, final, lines = TVMBIRMainWindow._estimate_anchor_views_for_mbir_lite(object(), cfg)
+
+    assert total == 3
+    assert final == 2
+    assert any("using 3 anchor metadata rows" in line for line in lines)
 
 
 def test_collapsible_section_toggles_content_and_remembers_state_callback() -> None:

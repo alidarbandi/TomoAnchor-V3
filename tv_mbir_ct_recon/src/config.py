@@ -248,7 +248,7 @@ class InitializationConfig:
 
 @dataclass
 class MBIRConfig:
-    solver: str = "pdhg_gpu_resident"  # auto, admm, pdhg_low_memory, streaming_subset_tv, pdhg_gpu_resident
+    solver: str = "pdhg_gpu_resident"  # auto, admm, pdhg_low_memory, streaming_subset_tv, pdhg_gpu_resident, tigre_zsharded_admm_gmres
     lambda_tv: float = 1e-3
     rho: float = 5e-2
     tv_type: str = "isotropic_3d"
@@ -319,6 +319,40 @@ class GPUResidentPDHGConfig:
 
 
 @dataclass
+class ZShardedADMMConfig:
+    enabled: bool = True
+    shard_count: int | str = "auto"
+    shards_per_gpu: int = 1
+    residency_mode: str = "auto"
+    require_strict_gpu_residency: bool = False
+    projection_batch_size: int = 32
+    lambda_tv: float | None = None
+    rho: float | None = None
+    tv_epsilon: float | None = None
+    positivity: bool | None = None
+    max_admm_iterations: int | None = None
+    gmres_restart: int = 12
+    gmres_max_iterations: int = 30
+    gmres_tolerance: float = 1e-4
+    gmres_reorthogonalize: bool = True
+    use_projection_weights: bool | None = None
+    precompute_rhs: bool = True
+    store_full_projection_stack_on_gpu: bool = False
+    pinned_host_staging: bool = True
+    overlap_staging_and_tigre: bool = True
+    checkpoint_every: int = 1
+    preview_every: int = 1
+    metrics_every: int = 1
+    max_adjointness_warning: float = 1e-2
+    run_operator_parity_tests: bool = False
+    fail_on_operator_parity_error: bool = False
+    max_forward_parity_error: float = 1e-3
+    max_backprojection_parity_error: float = 1e-3
+    gpus: str | list[int] = "auto"
+    runtime_scratch_dir: str | None = None
+
+
+@dataclass
 class GPUConfig:
     use_gpu: bool = True
     gpu_id: int = 0
@@ -343,6 +377,7 @@ class AppConfig:
     initialization: InitializationConfig = field(default_factory=InitializationConfig)
     mbir: MBIRConfig = field(default_factory=MBIRConfig)
     gpu_pdhg: GPUResidentPDHGConfig = field(default_factory=GPUResidentPDHGConfig)
+    zsharded_admm: ZShardedADMMConfig = field(default_factory=ZShardedADMMConfig)
     gpu: GPUConfig = field(default_factory=GPUConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     anchors: AnchorConfig = field(default_factory=AnchorConfig)

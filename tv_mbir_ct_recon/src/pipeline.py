@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -52,6 +53,8 @@ from .plotting import save_metrics_plots, save_volume_preview
 from .preprocessing import prepare_tigre_projection_input, run_preprocessing
 from .subset_tv_mbir import StreamingSubsetTVReconstructor
 from .tigre_ops import TigreConeBeamOperator, fdk_initialization, gpu_diagnostics, run_fdk_reconstruction
+from .zshard_geometry import partition_volume_z
+from .zsharded_memory import plan_zsharded_admm_memory
 
 
 @dataclass
@@ -469,6 +472,19 @@ def execute_pipeline(
             min_free_vram_gb=selected_gpu_min_free_gb,
         )
         memory_lines.extend(["", *resident_plan.report_lines()])
+    v3_memory_plan = None
+    if effective_solver == "tigre_zsharded_admm_gmres":
+        v3_memory_plan = plan_zsharded_admm_memory(
+            tuple(params.volume_voxels),
+            detector_shape,
+            len(angles),
+            projection_batch_size=int(config.zsharded_admm.projection_batch_size),
+            shard_count=config.zsharded_admm.shard_count,
+            gpu_count=selected_gpu_count,
+            residency_mode=str(config.zsharded_admm.residency_mode),
+            gmres_restart=int(config.zsharded_admm.gmres_restart),
+        )
+        memory_lines.extend(["", *v3_memory_plan.report_lines()])
     memory_lines.extend(gpu_selection.warnings)
     if selected_gpu_infos:
         memory_lines.extend(
@@ -511,7 +527,14 @@ def execute_pipeline(
     gpu_lines.append(
         "TV/CG operations stay on NumPy arrays in the TIGRE path to avoid repeated CPU/GPU transfers around TIGRE calls."
     )
+    if effective_solver == "tigre_zsharded_admm_gmres":
+        gpu_lines.append(
+            "V3 staged_tigre uses stock TIGRE Ax/matched Atb with z-sharded global projection coupling; "
+            "device_tigre uses the TomoAnchor native CuPy device-pointer bridge when it is installed."
+        )
     write_text_lines(folders.root / "diagnostics.txt", transpose_report + geom_lines + [""] + memory_lines + [""] + gpu_lines)
+    if v3_memory_plan is not None:
+        (folders.root / "v3_memory_plan.json").write_text(json.dumps(v3_memory_plan.to_dict(), indent=2), encoding="utf-8")
     log.extend(transpose_report + geom_lines + [""] + memory_lines + [""] + gpu_lines)
 
     fdk_volume = None
@@ -717,6 +740,127 @@ def execute_pipeline(
             report = _report_lines(config, preprocessing.report_lines, report_geometry_lines, memory_lines, status)
             output.write_report(folders, report)
             return PipelineResult(folders, tuple(tigre_input.shape), fdk_volume, mbir_result, report)
+        if effective_solver == "tigre_zsharded_admm_gmres":
+            from .admm_tigre_zsharded import ZShardedTigreADMMGMRESReconstructor
+            from .tigre_zsharded_operator import ZShardedTigreOperator
+
+            shards = partition_volume_z(
+                tuple(params.volume_voxels),
+                config.zsharded_admm.shard_count,
+                min_slices=1,
+                gpu_ids=selected_gpu_ids,
+            )
+            zshard_plan = {
+                "solver": "tigre_zsharded_admm_gmres",
+                "residency_mode_requested": str(config.zsharded_admm.residency_mode),
+                "require_strict_gpu_residency": bool(config.zsharded_admm.require_strict_gpu_residency),
+                "shards": [shard.to_dict() for shard in shards],
+            }
+            (folders.root / "zshard_plan.json").write_text(json.dumps(zshard_plan, indent=2), encoding="utf-8")
+
+            operator = ZShardedTigreOperator(
+                params,
+                angles,
+                shards,
+                gpu_ids=selected_gpu_ids or None,
+                use_gpu=config.gpu.use_gpu,
+                projection_batch_size=int(config.zsharded_admm.projection_batch_size),
+                residency_mode=str(config.zsharded_admm.residency_mode),
+                require_strict_gpu_residency=bool(config.zsharded_admm.require_strict_gpu_residency),
+                logger=log.write,
+                cancel_check=cancel_check,
+            )
+            operator_lines = operator.report_lines()
+            try:
+                diagnostic = operator.native_adjointness_diagnostic()
+                operator_lines.extend(
+                    [
+                        "",
+                        "TIGRE native adjointness diagnostic",
+                        "-----------------------------------",
+                        f"lhs=<A x,y>: {diagnostic['lhs']:.8g}",
+                        f"rhs=<x,B y>: {diagnostic['rhs']:.8g}",
+                        f"rhs/lhs ratio: {diagnostic['ratio']:.8g}",
+                        f"relative error: {diagnostic['relative_error']:.8g}",
+                    ]
+                )
+                if diagnostic["relative_error"] > float(config.zsharded_admm.max_adjointness_warning):
+                    operator_lines.append(
+                        "Warning: TIGRE Ax and matched Atb are not numerically adjoint within the configured warning threshold; "
+                        "V3 uses GMRES because this pair may be unmatched."
+                    )
+            except Exception as exc:
+                operator_lines.append(f"Warning: V3 operator adjointness diagnostic could not run: {exc}")
+            write_text_lines(folders.root / "v3_operator_report.txt", operator_lines)
+            log.extend(operator_lines)
+
+            checkpoint_metrics: list[object] = []
+
+            def v3_progress(progress_event, volume=None) -> None:
+                if isinstance(progress_event, dict) and progress_event.get("kind") == "gmres_progress":
+                    if mbir_progress_callback is not None:
+                        payload = dict(progress_event)
+                        payload.setdefault("solver", effective_solver)
+                        mbir_progress_callback(payload)
+                    return
+                metrics = progress_event
+                checkpoint_metrics.append(metrics)
+                if mbir_progress_callback is None:
+                    return
+                preview_payload = volume if isinstance(volume, dict) else {}
+                mbir_progress_callback(
+                    {
+                        "metrics": metrics,
+                        "preview_image": preview_payload.get("preview_image"),
+                        "preview_view": preview_payload.get("preview_view"),
+                        "preview_slice_index": preview_payload.get("preview_slice_index"),
+                        "preview_slice_counts": preview_payload.get(
+                            "preview_slice_counts",
+                            preview_slice_counts_for_shape(tuple(params.volume_voxels)),
+                        ),
+                        "solver": effective_solver,
+                        "max_iterations": int(
+                            config.zsharded_admm.max_admm_iterations
+                            if config.zsharded_admm.max_admm_iterations is not None
+                            else config.mbir.max_admm_iterations
+                        ),
+                    }
+                )
+
+            try:
+                solver = ZShardedTigreADMMGMRESReconstructor(
+                    operator,
+                    config.zsharded_admm,
+                    mbir_config=config.mbir,
+                    logger=log.write,
+                    progress_callback=v3_progress,
+                    preview_request_callback=mbir_preview_request_callback,
+                    cancel_check=cancel_check,
+                )
+                projection_weights = _load_v3_projection_weights(config)
+                mbir_result = solver.reconstruct(tigre_input, x0=x0, projection_weights=projection_weights)
+                log.write(
+                    "V3 TIGRE operator timing: "
+                    f"forward {operator.timing.forward_calls} calls / {operator.timing.forward_seconds:.2f} s, "
+                    f"backproject {operator.timing.backproject_calls} calls / {operator.timing.backproject_seconds:.2f} s"
+                )
+            finally:
+                operator.close()
+            output.save_volume_outputs(folders.mbir, "mbir_final_volume", mbir_result.volume)
+            save_volume_preview(folders.mbir / "mbir_preview.png", mbir_result.volume, "TomoAnchor V3 ADMM-GMRES final")
+            if fdk_volume is not None:
+                save_volume_preview(
+                    folders.mbir / "mbir_minus_fdk_preview.png",
+                    mbir_result.volume - fdk_volume,
+                    "V3 ADMM-GMRES minus FDK",
+                )
+            write_metrics_csv(folders.metrics / "metrics.csv", mbir_result.metrics)
+            save_metrics_plots(folders.metrics, mbir_result.metrics)
+            log.write(f"V3 z-sharded ADMM-GMRES finished: {mbir_result.message}")
+            status = "Run completed."
+            report = _report_lines(config, preprocessing.report_lines, report_geometry_lines, memory_lines, status)
+            output.write_report(folders, report)
+            return PipelineResult(folders, tuple(tigre_input.shape), fdk_volume, mbir_result, report)
         operator = TigreConeBeamOperator(
             params,
             angles,
@@ -892,6 +1036,22 @@ def _normalize_solver(value: str) -> str:
         return "pdhg_low_memory"
     if solver in {"pdhg_gpu_resident", "gpu_resident_pdhg", "resident_pdhg", "gpu_pdhg"}:
         return "pdhg_gpu_resident"
+    if solver in {"tigre_zsharded_admm_gmres", "zsharded_admm_gmres", "admm_gmres_zsharded", "tomoanchor_v3"}:
+        return "tigre_zsharded_admm_gmres"
     if solver in {"subset_tv", "streaming_subset_tv", "os_tv", "os_tv_low_memory", "sart_tv"}:
         return "streaming_subset_tv"
     raise ValueError(f"Unknown MBIR solver: {value}")
+
+
+def _load_v3_projection_weights(config: AppConfig) -> np.ndarray | None:
+    use_weights = config.zsharded_admm.use_projection_weights
+    if use_weights is None:
+        use_weights = bool(config.mbir.use_weights)
+    if not use_weights:
+        return None
+    if not config.mbir.weight_file:
+        raise ValueError("V3 projection weights were enabled, but mbir.weight_file is not configured.")
+    path = Path(config.mbir.weight_file)
+    if path.suffix.lower() == ".npy":
+        return np.ascontiguousarray(np.load(path), dtype=np.float32)
+    return np.ascontiguousarray(np.loadtxt(path), dtype=np.float32)
