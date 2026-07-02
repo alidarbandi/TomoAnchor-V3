@@ -62,7 +62,7 @@ class DeviceTigreBackend:
     def forward_shard(self, volume: Any, geo: Any, angles: np.ndarray, output_device_id: int | None = None):
         geox, angle_array = self._prepared_geometry_and_angles(geo, angles)
         gpuids = self._gpuids_for_forward(angle_array.shape[0])
-        volume = self.cp.ascontiguousarray(volume, dtype=self.cp.float32)
+        volume = self.cp.ascontiguousarray(self.cp.asarray(volume, dtype=self.cp.float32))
         expected_shape = tuple(int(value) for value in geox.nVoxel)
         if tuple(int(value) for value in volume.shape) != expected_shape:
             raise ValueError(f"Device TIGRE Ax volume shape {volume.shape} does not match geo.nVoxel {expected_shape}.")
@@ -90,7 +90,7 @@ class DeviceTigreBackend:
     ):
         geox, angle_array = self._prepared_geometry_and_angles(geo, angles)
         gpuids = self._gpuids_for_backprojection(int(geox.nVoxel[0]))
-        projections = self.cp.ascontiguousarray(projections, dtype=self.cp.float32)
+        projections = self.cp.ascontiguousarray(self.cp.asarray(projections, dtype=self.cp.float32))
         expected_shape = (int(angle_array.shape[0]), int(geox.nDetector[0]), int(geox.nDetector[1]))
         if tuple(int(value) for value in projections.shape) != expected_shape:
             raise ValueError(

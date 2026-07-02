@@ -34,7 +34,8 @@ out_s = B_s W^2 y + rho (G^T G x)_s
 Residency modes:
 
 - `staged_tigre`: production default today. It uses stock TIGRE NumPy wrappers with pinned/staged host buffers where available. This preserves TIGRE physics but is not strict GPU-resident.
-- `device_tigre`: strict CuPy/device-pointer backend. It keeps V3 solver arrays on GPU and calls TIGRE CUDA kernels through the TomoAnchor native bridge. On each machine/env, first run `python tools/build_tigre_device_backend.py --preflight-only`, then `python tools/build_tigre_device_backend.py --tigre-source tools/TIGRE`.
+- `device_tigre`: strict native bridge backend. It keeps ADMM-GMRES solver vectors host-resident, streams one z-shard at a time to GPU, and calls TIGRE CUDA kernels through the TomoAnchor native CuPy device-pointer bridge. On each machine/env, first run `python tools/build_tigre_device_backend.py --preflight-only`, then `python tools/build_tigre_device_backend.py --tigre-source tools/TIGRE`.
+- `device_tigre_resident`: full CuPy-resident backend. It keeps all V3 solver shards on the selected GPUs and is only appropriate when the whole ADMM-GMRES state fits in aggregate VRAM.
 - `auto`: uses `device_tigre` only when available, otherwise `staged_tigre` unless strict residency is required.
 
 Local example:
@@ -74,7 +75,7 @@ Recommended for reconstruction:
 - NVIDIA GPU with a working driver.
 - CUDA 12 compatible runtime for the resident GPU path.
 - 24 GB+ VRAM for large MBIR tests.
-- 48 GB+ VRAM, or future volume-sharded multi-GPU support, for full-resolution 1000-cubed resident MBIR.
+- Large system RAM for full-resolution V3 ADMM-GMRES because the streamed `device_tigre` mode keeps GMRES/TV solver vectors on host and streams active shards through GPU.
 
 ## Core Python Packages
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 import os
 import subprocess
 import sys
@@ -7,28 +8,83 @@ from pathlib import Path
 
 
 PROJECT_DIR = Path(__file__).resolve().parent / "tv_mbir_ct_recon"
-TOMOGRAM_RECON_PYTHON = Path.home() / "AppData" / "Local" / "anaconda3" / "envs" / "tomogram-recon" / "python.exe"
+TOMOANCHOR_ENV_PYTHON = Path.home() / "micromamba" / "envs" / "tomoanchor-v3" / "python.exe"
+LEGACY_TOMOGRAM_RECON_PYTHON = (
+    Path.home() / "AppData" / "Local" / "anaconda3" / "envs" / "tomogram-recon" / "python.exe"
+)
+ENV_PATH_SUBDIRS = (
+    "Library/mingw-w64/bin",
+    "Library/usr/bin",
+    "Library/bin",
+    "Scripts",
+    "bin",
+)
 
 
-def _reexec_in_tomogram_recon() -> None:
-    if os.environ.get("TOMOANCHOR_NO_ENV_REEXEC", "").strip().lower() in {"1", "true", "yes"}:
+def _candidate_env_pythons() -> tuple[Path, ...]:
+    override = os.environ.get("TOMOANCHOR_PYTHON", "").strip()
+    candidates = []
+    if override:
+        candidates.append(Path(override).expanduser())
+    candidates.extend((TOMOANCHOR_ENV_PYTHON, LEGACY_TOMOGRAM_RECON_PYTHON))
+    return tuple(candidates)
+
+
+def _prepend_env_paths(env: MutableMapping[str, str], env_root: Path) -> None:
+    entries = [env_root / subdir for subdir in ENV_PATH_SUBDIRS]
+    entries.append(env_root)
+    existing = [str(path) for path in entries if path.exists()]
+    if not existing:
         return
-    if not TOMOGRAM_RECON_PYTHON.exists():
+    current_path = env.get("PATH", "")
+    env["PATH"] = os.pathsep.join([*existing, current_path]) if current_path else os.pathsep.join(existing)
+
+
+def _add_current_process_dll_dirs(env_root: Path) -> None:
+    if not hasattr(os, "add_dll_directory"):
         return
+    for subdir in ENV_PATH_SUBDIRS:
+        path = env_root / subdir
+        if not path.exists():
+            continue
+        try:
+            os.add_dll_directory(str(path))
+        except OSError:
+            pass
+
+
+def _reexec_in_project_environment() -> None:
     try:
         current = Path(sys.executable).resolve()
-        target = TOMOGRAM_RECON_PYTHON.resolve()
     except OSError:
         return
-    if current == target:
+
+    target = None
+    for candidate in _candidate_env_pythons():
+        if not candidate.exists():
+            continue
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if current == resolved:
+            _prepend_env_paths(os.environ, resolved.parent)
+            _add_current_process_dll_dirs(resolved.parent)
+            return
+        if target is None:
+            target = resolved
+
+    if target is None or os.environ.get("TOMOANCHOR_NO_ENV_REEXEC", "").strip().lower() in {"1", "true", "yes"}:
         return
+
     env = dict(os.environ)
     env["TOMOANCHOR_NO_ENV_REEXEC"] = "1"
+    _prepend_env_paths(env, target.parent)
     completed = subprocess.run([str(target), str(Path(__file__).resolve()), *sys.argv[1:]], env=env, check=False)
     raise SystemExit(int(completed.returncode))
 
 
-_reexec_in_tomogram_recon()
+_reexec_in_project_environment()
 sys.path.insert(0, str(PROJECT_DIR))
 
 from app import main  # noqa: E402

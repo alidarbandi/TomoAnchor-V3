@@ -530,7 +530,8 @@ def execute_pipeline(
     if effective_solver == "tigre_zsharded_admm_gmres":
         gpu_lines.append(
             "V3 staged_tigre uses stock TIGRE Ax/matched Atb with z-sharded global projection coupling; "
-            "device_tigre uses the TomoAnchor native CuPy device-pointer bridge when it is installed."
+            "device_tigre streams one active z-shard through the TomoAnchor native CuPy device-pointer bridge; "
+            "device_tigre_resident keeps all solver shards on selected GPUs."
         )
     write_text_lines(folders.root / "diagnostics.txt", transpose_report + geom_lines + [""] + memory_lines + [""] + gpu_lines)
     if v3_memory_plan is not None:

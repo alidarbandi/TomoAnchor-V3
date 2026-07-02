@@ -51,6 +51,11 @@ static inline cudaError_t tomoanchor_cudaMemcpy3DAsync(const cudaMemcpy3DParms* 
     return cudaMemcpy3DAsync(&resolved, stream);
 }
 
+static inline cudaError_t tomoanchor_cudaMemcpy3DAsync(const cudaMemcpy3DParms* params) {
+    cudaMemcpy3DParms resolved = tomoanchor_resolve_copy_3d_params(*params);
+    return cudaMemcpy3DAsync(&resolved);
+}
+
 static inline cudaError_t tomoanchor_cudaHostRegister(void* ptr, size_t size, unsigned int flags) {
     if (tomoanchor_is_cuda_pointer(ptr)) {
         return cudaSuccess;

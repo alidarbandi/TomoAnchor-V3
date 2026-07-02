@@ -50,7 +50,7 @@ def main() -> int:
         )
         copied = []
         for pattern in ("tomoanchor_tigre_device_ax*.pyd", "tomoanchor_tigre_device_ax*.so", "tomoanchor_tigre_device_atb*.pyd", "tomoanchor_tigre_device_atb*.so"):
-            for module_path in tigre_source.glob(pattern):
+            for module_path in [*tigre_source.glob(pattern), *(tigre_source / "Python").glob(pattern)]:
                 target = install_dir / module_path.name
                 shutil.copy2(module_path, target)
                 copied.append(target)

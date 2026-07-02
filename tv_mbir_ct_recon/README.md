@@ -240,7 +240,8 @@ The z-sharded operator is globally coupled. For every matvec it computes `sum_s 
 Residency modes:
 
 - `staged_tigre`: current production mode. Stock Python TIGRE accepts NumPy arrays, so solver calls stage through host memory while preserving TIGRE physics.
-- `device_tigre`: strict CuPy/device-pointer backend. It keeps V3 solver arrays on GPU and calls TIGRE CUDA kernels through the TomoAnchor native bridge. On each machine/env, first run `python tools/build_tigre_device_backend.py --preflight-only`, then `python tools/build_tigre_device_backend.py --tigre-source tools/TIGRE`.
+- `device_tigre`: strict native bridge backend. It keeps ADMM-GMRES solver vectors host-resident, streams one z-shard at a time to GPU, and calls TIGRE CUDA kernels through the TomoAnchor native CuPy device-pointer bridge. On each machine/env, first run `python tools/build_tigre_device_backend.py --preflight-only`, then `python tools/build_tigre_device_backend.py --tigre-source tools/TIGRE`.
+- `device_tigre_resident`: full CuPy-resident backend. It keeps all V3 solver shards on the selected GPUs and is only appropriate when the whole ADMM-GMRES state fits in aggregate VRAM.
 - `auto`: selects `device_tigre` when the native bridge is importable, otherwise `staged_tigre`. If `require_strict_gpu_residency: true`, it fails closed instead of falling back.
 
 V3 writes additional diagnostics into each run folder:

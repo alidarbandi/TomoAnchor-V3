@@ -60,6 +60,7 @@ class ZShardedTigreOperator:
         self.cancel_check = cancel_check
         self.timing = ZShardedOperatorTiming()
         self.device_backend: DeviceTigreBackend | None = None
+        self._device_streamed = False
         self.xp = np
         self.projection_device_id: int | None = self.gpu_ids[0] if self.gpu_ids else None
         self.residency_mode = self._resolve_residency_mode(residency_mode, require_strict_gpu_residency)
@@ -67,9 +68,12 @@ class ZShardedTigreOperator:
             available, message = tigre_available()
             if not available:
                 raise RuntimeError(f"TIGRE import failed for V3 staged_tigre mode: {message}")
-        elif self.residency_mode == "device_tigre":
+        elif self.residency_mode in {"device_tigre", "device_tigre_resident"}:
             self.device_backend = DeviceTigreBackend(self.gpuids, logger=logger)
-            self.xp = self.device_backend.cp
+            if self.residency_mode == "device_tigre_resident":
+                self.xp = self.device_backend.cp
+            else:
+                self._device_streamed = True
         self._geometries = tuple(build_tigre_geometry(params) for params in self.shard_params)
 
     @property
@@ -92,13 +96,38 @@ class ZShardedTigreOperator:
         return ShardedVolume.from_numpy(volume, self.volume_shards, xp=self.xp, dtype=np.float32)
 
     def prepare_projection_data(self, projections):
-        if self.device_backend is None:
+        if self.device_backend is None or self._device_streamed:
             return np.ascontiguousarray(projections, dtype=np.float32)
         return self.device_backend.as_projection_array(projections, output_device_id=self.projection_device_id)
 
     def forward_sum(self, x_sharded: ShardedVolume, angle_indices: slice | Sequence[int]):
         indices = self._normalize_angle_indices(angle_indices)
         rows, cols = self.params.detector_pixels
+        if self._device_streamed:
+            if self.device_backend is None:
+                raise DeviceTigreBackendUnavailable("device_tigre streamed mode requires the native device backend.")
+            cp = self.device_backend.cp
+            with xp_device(cp, self.projection_device_id):
+                out_gpu = cp.zeros((len(indices), int(rows), int(cols)), dtype=cp.float32)
+            for shard_index, (array, geo) in enumerate(zip(x_sharded.shards, self._geometries)):
+                raise_if_cancelled(self.cancel_check, "V3 z-sharded TIGRE forward projection cancelled.")
+                self._log(
+                    f"V3 forward_sum shard {shard_index + 1}/{len(self.volume_shards)}: "
+                    f"{len(indices)} views."
+                )
+                projections = self._forward_shard(
+                    array,
+                    geo,
+                    self.angles[indices],
+                    output_device_id=self.projection_device_id,
+                )
+                out_gpu += projections
+                del projections
+                self._release_streamed_device_blocks()
+            out = _to_numpy(out_gpu)
+            del out_gpu
+            self._release_streamed_device_blocks()
+            return out
         with xp_device(self.xp, self.projection_device_id):
             out = self.xp.zeros((len(indices), int(rows), int(cols)), dtype=_xp_float32(self.xp))
         for shard_index, (array, geo) in enumerate(zip(x_sharded.shards, self._geometries)):
@@ -145,6 +174,9 @@ class ZShardedTigreOperator:
                 self.angles[indices],
                 output_device_id=self.volume_shards[shard_index].gpu_id,
             )
+            if self._device_streamed:
+                backprojected = _to_numpy(backprojected)
+                self._release_streamed_device_blocks()
             result.shards[shard_index][...] += backprojected
         return result
 
@@ -233,6 +265,10 @@ class ZShardedTigreOperator:
             f"Selected TIGRE GPUs: {', '.join(str(value) for value in self.gpu_ids) if self.gpu_ids else 'default'}",
             "Global coupling: forward projections are summed across all z-shards before backprojection.",
         ]
+        if self.residency_mode == "device_tigre":
+            lines.append("Device TIGRE residency: streamed; one z-shard is copied to GPU per native Ax/Atb call.")
+        elif self.residency_mode == "device_tigre_resident":
+            lines.append("Device TIGRE residency: full; all solver shards remain as CuPy arrays on selected GPUs.")
         for shard in self.volume_shards:
             params = self.shard_params[shard.index]
             lines.append(
@@ -247,7 +283,16 @@ class ZShardedTigreOperator:
     def _resolve_residency_mode(self, mode: str, require_strict: bool) -> str:
         normalized = str(mode or "auto").strip().lower()
         if not self.use_gpu:
-            if normalized in {"device", "device_tigre"} or require_strict:
+            device_modes = {
+                "device",
+                "device_tigre",
+                "device_tigre_streamed",
+                "streamed_device_tigre",
+                "device_tigre_resident",
+                "resident_device_tigre",
+                "full_device_tigre",
+            }
+            if normalized in device_modes or require_strict:
                 raise DeviceTigreBackendUnavailable("device_tigre requires TIGRE GPU execution; use_gpu is disabled.")
             return "staged_tigre"
         if normalized in {"staged", "staged_tigre", "stock_tigre"}:
@@ -256,11 +301,16 @@ class ZShardedTigreOperator:
                     "V3 strict GPU residency was requested, but staged_tigre uses stock TIGRE NumPy wrappers."
                 )
             return "staged_tigre"
-        if normalized in {"device", "device_tigre"}:
+        if normalized in {"device", "device_tigre", "device_tigre_streamed", "streamed_device_tigre"}:
             info = device_tigre_backend_info()
             if not info.available:
                 raise DeviceTigreBackendUnavailable(info.message)
             return "device_tigre"
+        if normalized in {"device_tigre_resident", "resident_device_tigre", "full_device_tigre"}:
+            info = device_tigre_backend_info()
+            if not info.available:
+                raise DeviceTigreBackendUnavailable(info.message)
+            return "device_tigre_resident"
         if normalized == "auto":
             info = device_tigre_backend_info()
             if info.available:
@@ -356,6 +406,23 @@ class ZShardedTigreOperator:
     def _log(self, message: str) -> None:
         if self.logger is not None:
             self.logger(message)
+
+    def _release_streamed_device_blocks(self) -> None:
+        if not self._device_streamed or self.device_backend is None:
+            return
+        cp = self.device_backend.cp
+        try:
+            cp.cuda.runtime.deviceSynchronize()
+        except Exception:
+            pass
+        try:
+            cp.get_default_memory_pool().free_all_blocks()
+        except Exception:
+            pass
+        try:
+            cp.get_default_pinned_memory_pool().free_all_blocks()
+        except Exception:
+            pass
 
 
 def _apply_projection_weights(

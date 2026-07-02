@@ -1074,7 +1074,7 @@ class TVMBIRMainWindow(QMainWindow):
         self.v3_shard_count.setEditable(True)
         self.v3_shard_count.addItems(["auto", "1", "2", "4", "8"])
         self.v3_residency_mode = QComboBox()
-        self.v3_residency_mode.addItems(["auto", "staged_tigre", "device_tigre"])
+        self.v3_residency_mode.addItems(["auto", "staged_tigre", "device_tigre", "device_tigre_resident"])
         self.v3_strict_residency = QCheckBox("Require strict GPU residency")
         self.v3_gmres_restart = self._spin(1, 1000, 12)
         self.v3_gmres_max_iterations = self._spin(1, 10000, 30)
@@ -3504,7 +3504,7 @@ class TVMBIRMainWindow(QMainWindow):
                     "TIGRE z-sharded ADMM-GMRES preflight",
                     "-------------------------------------",
                     "V3 preserves TIGRE Ax/matched Atb physics and globally couples z-shards through summed projections.",
-                    "device_tigre requires the TomoAnchor native CuPy device-pointer bridge; otherwise strict residency fails closed.",
+                    "device_tigre streams one active z-shard through the native CuPy bridge; device_tigre_resident keeps all solver shards on GPU.",
                     *v3_plan.report_lines(),
                 ]
             )

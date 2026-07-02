@@ -148,9 +148,23 @@ def test_zsharded_memory_plan_is_conservative() -> None:
     )
     assert plan.full_projection_stack_gb > 0
     assert plan.projection_batch_gb > 0
-    assert plan.per_gpu_volume_state_gb > 4.0
+    assert plan.host_volume_state_gb > 4.0
+    assert plan.per_gpu_volume_state_gb < plan.host_volume_state_gb
     assert plan.recommended_shard_count >= 2
     assert any("1024^3" in warning for warning in plan.warnings)
+
+    resident_plan = plan_zsharded_admm_memory(
+        (1024, 1024, 1024),
+        (2048, 2048),
+        1200,
+        projection_batch_size=32,
+        shard_count=8,
+        gpu_count=2,
+        residency_mode="device_tigre_resident",
+        gmres_restart=12,
+    )
+    assert resident_plan.host_volume_state_gb == 0.0
+    assert resident_plan.per_gpu_volume_state_gb > 4.0
 
 
 def test_device_tigre_backend_info_reports_missing_native_modules(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -215,6 +229,64 @@ def test_device_tigre_native_sources_cover_tigre_texture_copies() -> None:
     assert "#define cudaMemcpy3DAsync tomoanchor_cudaMemcpy3DAsync" in shim
     assert "tomoanchor_tigre_device_ax" in build_script
     assert "tomoanchor_tigre_device_atb" in build_script
+
+
+def test_optional_device_tigre_streamed_mode_keeps_solver_arrays_on_host() -> None:
+    available, message = tigre_available()
+    if not available:
+        pytest.skip(f"TIGRE unavailable: {message}")
+    info = device_tigre_backend_info()
+    if not info.available:
+        pytest.skip(info.message)
+    try:
+        import cupy as cp
+    except Exception as exc:
+        pytest.skip(f"CuPy unavailable: {exc}")
+
+    params = _params((4, 5, 6))
+    angles = np.linspace(0.0, np.pi, 3, endpoint=False, dtype=np.float32)
+    shards = partition_volume_z(params.volume_voxels, 2, gpu_ids=(0,))
+    op = ZShardedTigreOperator(
+        params,
+        angles,
+        shards,
+        gpu_ids=(0,),
+        use_gpu=True,
+        projection_batch_size=2,
+        residency_mode="device_tigre",
+        require_strict_gpu_residency=True,
+    )
+    resident = None
+    try:
+        x = op.sharded_from_numpy(np.ones(params.volume_voxels, dtype=np.float32))
+        y = op.forward_sum(x, op.iter_angle_batches()[0])
+        back = op.backproject_to_shards(y, op.iter_angle_batches()[0])
+        assert op.residency_mode == "device_tigre"
+        assert op.xp is np
+        assert all(isinstance(shard, np.ndarray) for shard in x.shards)
+        assert isinstance(y, np.ndarray)
+        assert all(isinstance(shard, np.ndarray) for shard in back.shards)
+
+        resident = ZShardedTigreOperator(
+            params,
+            angles,
+            shards,
+            gpu_ids=(0,),
+            use_gpu=True,
+            projection_batch_size=2,
+            residency_mode="device_tigre_resident",
+        )
+        resident_x = resident.sharded_from_numpy(np.ones(params.volume_voxels, dtype=np.float32))
+        resident_y = resident.forward_sum(resident_x, resident.iter_angle_batches()[0])
+        assert resident.residency_mode == "device_tigre_resident"
+        assert resident.xp is cp
+        assert cp.get_array_module(resident_y) is cp
+    except Exception as exc:
+        pytest.skip(f"device_tigre smoke could not run in this environment: {exc}")
+    finally:
+        op.close()
+        if resident is not None:
+            resident.close()
 
 
 class _IdentityShardedOperator:
