@@ -33,10 +33,11 @@ out_s = B_s W^2 y + rho (G^T G x)_s
 
 Residency modes:
 
-- `staged_tigre`: production default today. It uses stock TIGRE NumPy wrappers with pinned/staged host buffers where available. This preserves TIGRE physics but is not strict GPU-resident.
-- `device_tigre`: strict native bridge backend. It keeps ADMM-GMRES solver vectors host-resident, streams one z-shard at a time to GPU, and calls TIGRE CUDA kernels through the TomoAnchor native CuPy device-pointer bridge. On each machine/env, first run `python tools/build_tigre_device_backend.py --preflight-only`, then `python tools/build_tigre_device_backend.py --tigre-source tools/TIGRE`.
-- `device_tigre_resident`: full CuPy-resident backend. It keeps all V3 solver shards on the selected GPUs and is only appropriate when the whole ADMM-GMRES state fits in aggregate VRAM.
-- `auto`: uses `device_tigre` only when available, otherwise `staged_tigre` unless strict residency is required.
+- `staged_tigre`: stock TIGRE NumPy-wrapper fallback. It preserves TIGRE physics but is not strict native device-pointer residency.
+- `device_tigre_hybrid`: production native bridge mode. ADMM-GMRES solver vectors remain host-canonical NumPy shards while the current TIGRE input vector, projection windows/stacks, and reusable work buffers live on GPU according to the V3 memory plan.
+- `device_tigre_streamed`: legacy one-active-shard native bridge fallback for the lowest VRAM footprint.
+- `device_tigre_resident`: full CuPy-resident backend. It is selected only when the planner proves the whole ADMM-GMRES state fits safely.
+- `auto`: chooses resident, hybrid full-current-vector, hybrid shard-group, streamed, or staged fallback according to native bridge availability and the memory plan. Old `device_tigre` configs are interpreted as `device_tigre_hybrid`.
 
 Local example:
 
@@ -75,7 +76,15 @@ Recommended for reconstruction:
 - NVIDIA GPU with a working driver.
 - CUDA 12 compatible runtime for the resident GPU path.
 - 24 GB+ VRAM for large MBIR tests.
-- Large system RAM for full-resolution V3 ADMM-GMRES because the streamed `device_tigre` mode keeps GMRES/TV solver vectors on host and streams active shards through GPU.
+- Large system RAM for full-resolution V3 ADMM-GMRES because hybrid and streamed modes keep GMRES/TV solver vectors host-canonical. Reduce `gmres_restart` when host RAM is tight.
+
+### V3 memory tuning
+
+If VRAM is low, use `residency_mode: auto`, increase `shard_count`, reduce `projection_window_views` or `projection_batch_size`, and avoid forcing `device_tigre_resident`.
+
+If host RAM is low, reduce `gmres_restart`, reduce `gmres_max_iterations` for testing, use a host with more RAM, or reduce the reconstruction grid/ROI.
+
+On H100-class GPUs, `auto` may cache the full current vector and full projection stack. Full solver residency is still used only when all ADMM-GMRES state fits with the configured safety margin.
 
 ## Core Python Packages
 

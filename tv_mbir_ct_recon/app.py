@@ -79,8 +79,31 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--preview-every", type=int, help="GPU-resident preview interval")
     parser.add_argument("--cluster-mode", action="store_true", help="Run CLI MBIR in headless cluster mode")
     parser.add_argument("--z-shards", type=str, help="V3 z-shard count: auto or an integer")
-    parser.add_argument("--v3-residency", type=str, choices=["auto", "staged_tigre", "device_tigre"], help="V3 residency mode")
+    parser.add_argument(
+        "--v3-residency",
+        type=str,
+        choices=["auto", "staged_tigre", "device_tigre", "device_tigre_hybrid", "device_tigre_streamed", "device_tigre_resident"],
+        help="V3 residency mode",
+    )
     parser.add_argument("--require-strict-gpu-residency", action="store_true", help="Fail unless V3 device_tigre is available")
+    parser.add_argument("--v3-vram-safety-fraction", type=float, help="V3 usable VRAM safety fraction")
+    parser.add_argument("--v3-min-free-vram-gb", type=float, help="V3 minimum free VRAM to leave unused per GPU")
+    parser.add_argument("--v3-reserve-vram-gb", type=float, help="V3 fixed VRAM reserve per GPU")
+    parser.add_argument(
+        "--v3-projection-residency",
+        type=str,
+        choices=["auto", "full_stack_gpu", "windowed_gpu", "host_pinned"],
+        help="V3 projection stack/window residency policy",
+    )
+    parser.add_argument(
+        "--v3-vector-cache-policy",
+        type=str,
+        choices=["auto", "off", "full_current_vector", "shard_group", "lru"],
+        help="V3 hybrid input-vector cache policy",
+    )
+    parser.add_argument("--v3-shard-group-slices", type=str, help="V3 hybrid shard-group slices or 'auto'")
+    parser.add_argument("--v3-projection-window-views", type=str, help="V3 hybrid projection window views or 'auto'")
+    parser.add_argument("--v3-require-full-solver-residency", action="store_true", help="Fail unless full V3 solver state fits on GPU")
     parser.add_argument("--gmres-restart", type=int, help="V3 GMRES restart length")
     parser.add_argument("--gmres-max-iterations", type=int, help="V3 GMRES maximum inner iterations")
     parser.add_argument("--gmres-tolerance", type=float, help="V3 GMRES relative tolerance")
@@ -174,6 +197,24 @@ def _apply_cli_overrides(config: AppConfig, args: argparse.Namespace) -> None:
         config.zsharded_admm.residency_mode = str(args.v3_residency)
     if args.require_strict_gpu_residency:
         config.zsharded_admm.require_strict_gpu_residency = True
+    if args.v3_vram_safety_fraction is not None:
+        config.zsharded_admm.vram_safety_fraction = min(1.0, max(0.01, float(args.v3_vram_safety_fraction)))
+    if args.v3_min_free_vram_gb is not None:
+        config.zsharded_admm.min_free_vram_gb = max(0.0, float(args.v3_min_free_vram_gb))
+    if args.v3_reserve_vram_gb is not None:
+        config.zsharded_admm.reserve_vram_gb = max(0.0, float(args.v3_reserve_vram_gb))
+    if args.v3_projection_residency:
+        config.zsharded_admm.projection_residency = str(args.v3_projection_residency)
+    if args.v3_vector_cache_policy:
+        config.zsharded_admm.vector_cache_policy = str(args.v3_vector_cache_policy)
+    if args.v3_shard_group_slices:
+        text = str(args.v3_shard_group_slices).strip()
+        config.zsharded_admm.shard_group_slices = "auto" if text.lower() == "auto" else max(1, int(text))
+    if args.v3_projection_window_views:
+        text = str(args.v3_projection_window_views).strip()
+        config.zsharded_admm.projection_window_views = "auto" if text.lower() == "auto" else max(1, int(text))
+    if args.v3_require_full_solver_residency:
+        config.zsharded_admm.require_full_solver_residency = True
     if args.gmres_restart is not None:
         config.zsharded_admm.gmres_restart = max(1, int(args.gmres_restart))
     if args.gmres_max_iterations is not None:

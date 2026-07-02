@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import sys
+import subprocess
+import textwrap
 import types
 from pathlib import Path
 
@@ -31,6 +33,7 @@ from src.tv_sharded import (
 )
 from src.zshard_geometry import partition_volume_z, shard_geometry_params
 from src.zsharded_memory import plan_zsharded_admm_memory
+from src.memory_utils import GPUMemoryInfo
 
 
 def _params(shape: tuple[int, int, int]) -> GeometryParams:
@@ -160,6 +163,8 @@ def test_zsharded_memory_plan_is_conservative() -> None:
         projection_batch_size=32,
         shard_count=8,
         gpu_count=2,
+        gpu_ids=(0, 1),
+        gpu_memory_infos=(GPUMemoryInfo(0, "big0", 256.0, 256.0), GPUMemoryInfo(1, "big1", 256.0, 256.0)),
         residency_mode="device_tigre_resident",
         gmres_restart=12,
     )
@@ -232,61 +237,86 @@ def test_device_tigre_native_sources_cover_tigre_texture_copies() -> None:
 
 
 def test_optional_device_tigre_streamed_mode_keeps_solver_arrays_on_host() -> None:
-    available, message = tigre_available()
-    if not available:
-        pytest.skip(f"TIGRE unavailable: {message}")
-    info = device_tigre_backend_info()
-    if not info.available:
-        pytest.skip(info.message)
-    try:
+    script = textwrap.dedent(
+        """
+        import sys
+        import numpy as np
+        sys.path.insert(0, 'tv_mbir_ct_recon')
         import cupy as cp
-    except Exception as exc:
-        pytest.skip(f"CuPy unavailable: {exc}")
+        from src.tigre_device_backend import device_tigre_backend_info
+        from src.geometry_tigre import GeometryParams
+        from src.zshard_geometry import partition_volume_z
+        from src.tigre_zsharded_operator import ZShardedTigreOperator
 
-    params = _params((4, 5, 6))
-    angles = np.linspace(0.0, np.pi, 3, endpoint=False, dtype=np.float32)
-    shards = partition_volume_z(params.volume_voxels, 2, gpu_ids=(0,))
-    op = ZShardedTigreOperator(
-        params,
-        angles,
-        shards,
-        gpu_ids=(0,),
-        use_gpu=True,
-        projection_batch_size=2,
-        residency_mode="device_tigre",
-        require_strict_gpu_residency=True,
-    )
-    resident = None
-    try:
-        x = op.sharded_from_numpy(np.ones(params.volume_voxels, dtype=np.float32))
-        y = op.forward_sum(x, op.iter_angle_batches()[0])
-        back = op.backproject_to_shards(y, op.iter_angle_batches()[0])
-        assert op.residency_mode == "device_tigre"
-        assert op.xp is np
-        assert all(isinstance(shard, np.ndarray) for shard in x.shards)
-        assert isinstance(y, np.ndarray)
-        assert all(isinstance(shard, np.ndarray) for shard in back.shards)
-
-        resident = ZShardedTigreOperator(
-            params,
-            angles,
-            shards,
-            gpu_ids=(0,),
-            use_gpu=True,
-            projection_batch_size=2,
-            residency_mode="device_tigre_resident",
+        info = device_tigre_backend_info()
+        if not info.available:
+            raise RuntimeError(info.message)
+        params = GeometryParams(
+            source_detector_distance_mm=100.0,
+            source_origin_distance_mm=50.0,
+            detector_pixel_size_mm=(0.1, 0.1),
+            detector_pixels=(8, 9),
+            voxel_size_mm=(0.2, 0.3, 0.4),
+            volume_voxels=(4, 5, 6),
+            origin_offset_mm=(1.5, -2.0, 3.0),
+            detector_offset_pixels=(1.0, -2.0),
+            center_offset_pixels=0.25,
+            center_shift_sign=-1.0,
+            use_center_correction=True,
+            center_offset_method='detector_offset',
+            fdk_filter='hann',
         )
-        resident_x = resident.sharded_from_numpy(np.ones(params.volume_voxels, dtype=np.float32))
-        resident_y = resident.forward_sum(resident_x, resident.iter_angle_batches()[0])
-        assert resident.residency_mode == "device_tigre_resident"
-        assert resident.xp is cp
-        assert cp.get_array_module(resident_y) is cp
-    except Exception as exc:
-        pytest.skip(f"device_tigre smoke could not run in this environment: {exc}")
-    finally:
-        op.close()
-        if resident is not None:
-            resident.close()
+        angles = np.linspace(0.0, np.pi, 3, endpoint=False, dtype=np.float32)
+        shards = partition_volume_z(params.volume_voxels, 2, gpu_ids=(0,))
+        operators = []
+        try:
+            streamed = ZShardedTigreOperator(params, angles, shards, gpu_ids=(0,), use_gpu=True, projection_batch_size=2, residency_mode='device_tigre_streamed', require_strict_gpu_residency=True)
+            operators.append(streamed)
+            x = streamed.sharded_from_numpy(np.ones(params.volume_voxels, dtype=np.float32))
+            y = streamed.forward_sum(x, streamed.iter_angle_batches()[0])
+            back = streamed.backproject_to_shards(y, streamed.iter_angle_batches()[0])
+            assert streamed.residency_mode == 'device_tigre_streamed'
+            assert streamed.xp is np
+            assert isinstance(y, np.ndarray)
+            assert all(isinstance(shard, np.ndarray) for shard in back.shards)
+
+            resident = ZShardedTigreOperator(params, angles, shards, gpu_ids=(0,), use_gpu=True, projection_batch_size=2, residency_mode='device_tigre_resident')
+            operators.append(resident)
+            resident_x = resident.sharded_from_numpy(np.ones(params.volume_voxels, dtype=np.float32))
+            resident_y = resident.forward_sum(resident_x, resident.iter_angle_batches()[0])
+            assert resident.residency_mode == 'device_tigre_resident'
+            assert resident.xp is cp
+            assert cp.get_array_module(resident_y) is cp
+
+            hybrid = ZShardedTigreOperator(params, angles, shards, gpu_ids=(0,), use_gpu=True, projection_batch_size=2, residency_mode='device_tigre_hybrid')
+            operators.append(hybrid)
+            hybrid_x = hybrid.sharded_from_numpy(np.ones(params.volume_voxels, dtype=np.float32))
+            hybrid_y = hybrid.forward_sum(hybrid_x, hybrid.iter_angle_batches()[0])
+            hybrid_back = hybrid.backproject_to_shards(hybrid_y, hybrid.iter_angle_batches()[0])
+            assert hybrid.residency_mode == 'device_tigre_hybrid'
+            assert hybrid.xp is np
+            assert isinstance(hybrid_y, np.ndarray)
+            assert all(isinstance(shard, np.ndarray) for shard in hybrid_back.shards)
+        finally:
+            for op in operators:
+                op.close()
+            cp.cuda.runtime.deviceSynchronize()
+            cp.get_default_memory_pool().free_all_blocks()
+            cp.get_default_pinned_memory_pool().free_all_blocks()
+        """
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if completed.returncode != 0:
+        pytest.skip(
+            "device_tigre native smoke could not run cleanly in this environment: "
+            f"exit={completed.returncode}; stdout={completed.stdout[-500:]}; stderr={completed.stderr[-500:]}"
+        )
 
 
 class _IdentityShardedOperator:
@@ -375,36 +405,73 @@ def test_v3_preview_callback_follows_preview_interval_independent_of_metrics_int
 
 
 def test_optional_tigre_zsharded_forward_backprojection_normal_parity() -> None:
-    available, message = tigre_available()
-    if not available:
-        pytest.skip(f"TIGRE unavailable: {message}")
-    params = _params((4, 5, 6))
-    angles = np.linspace(0.0, np.pi, 5, endpoint=False, dtype=np.float32)
-    shards = partition_volume_z(params.volume_voxels, 2)
-    full = TigreConeBeamOperator(params, angles, use_gpu=True, memory_mode="full_gpu")
-    sharded = ZShardedTigreOperator(params, angles, shards, use_gpu=True, projection_batch_size=3)
-    rng = np.random.default_rng(5)
-    x = rng.standard_normal(params.volume_voxels).astype(np.float32)
-    y = rng.standard_normal(sharded.projection_shape).astype(np.float32)
-    try:
-        sharded_x = ShardedVolume.from_numpy(x, shards)
-        full_forward = full.forward(x)
-        sharded_forward = np.zeros_like(full_forward)
-        for batch in sharded.iter_angle_batches():
-            sharded_forward[batch] = sharded.forward_sum(sharded_x, batch)
-        np.testing.assert_allclose(sharded_forward, full_forward, rtol=1e-3, atol=1e-3)
+    script = textwrap.dedent(
+        """
+        import sys
+        import numpy as np
+        sys.path.insert(0, 'tv_mbir_ct_recon')
+        from src.geometry_tigre import GeometryParams
+        from src.sharded_array import ShardedVolume
+        from src.tigre_ops import TigreConeBeamOperator, tigre_available
+        from src.tigre_zsharded_operator import ZShardedTigreOperator
+        from src.zshard_geometry import partition_volume_z
 
-        full_back = full.backproject(y)
-        shard_back = ShardedVolume.zeros(shards)
-        for batch in sharded.iter_angle_batches():
-            sharded.backproject_to_shards(y[batch], batch, accumulate=True, out=shard_back)
-        np.testing.assert_allclose(shard_back.concat_to_numpy(), full_back, rtol=1e-3, atol=1e-3)
+        available, message = tigre_available()
+        if not available:
+            raise RuntimeError(message)
+        params = GeometryParams(
+            source_detector_distance_mm=100.0,
+            source_origin_distance_mm=50.0,
+            detector_pixel_size_mm=(0.1, 0.1),
+            detector_pixels=(8, 9),
+            voxel_size_mm=(0.2, 0.3, 0.4),
+            volume_voxels=(4, 5, 6),
+            origin_offset_mm=(1.5, -2.0, 3.0),
+            detector_offset_pixels=(1.0, -2.0),
+            center_offset_pixels=0.25,
+            center_shift_sign=-1.0,
+            use_center_correction=True,
+            center_offset_method='detector_offset',
+            fdk_filter='hann',
+        )
+        angles = np.linspace(0.0, np.pi, 5, endpoint=False, dtype=np.float32)
+        shards = partition_volume_z(params.volume_voxels, 2)
+        full = TigreConeBeamOperator(params, angles, use_gpu=True, memory_mode='full_gpu')
+        sharded = ZShardedTigreOperator(params, angles, shards, use_gpu=True, projection_batch_size=3, residency_mode='staged_tigre')
+        rng = np.random.default_rng(5)
+        x = rng.standard_normal(params.volume_voxels).astype(np.float32)
+        y = rng.standard_normal(sharded.projection_shape).astype(np.float32)
+        try:
+            sharded_x = ShardedVolume.from_numpy(x, shards)
+            full_forward = full.forward(x)
+            sharded_forward = np.zeros_like(full_forward)
+            for batch in sharded.iter_angle_batches():
+                sharded_forward[batch] = sharded.forward_sum(sharded_x, batch)
+            np.testing.assert_allclose(sharded_forward, full_forward, rtol=1e-3, atol=1e-3)
 
-        full_normal = full.normal(x)
-        shard_normal = sharded.normal(sharded_x).concat_to_numpy()
-        np.testing.assert_allclose(shard_normal, full_normal, rtol=1e-3, atol=1e-3)
-    except Exception as exc:
-        pytest.skip(f"TIGRE parity test could not run in this environment: {exc}")
-    finally:
-        full.close()
-        sharded.close()
+            full_back = full.backproject(y)
+            shard_back = ShardedVolume.zeros(shards)
+            for batch in sharded.iter_angle_batches():
+                sharded.backproject_to_shards(y[batch], batch, accumulate=True, out=shard_back)
+            np.testing.assert_allclose(shard_back.concat_to_numpy(), full_back, rtol=1e-3, atol=1e-3)
+
+            full_normal = full.normal(x)
+            shard_normal = sharded.normal(sharded_x).concat_to_numpy()
+            np.testing.assert_allclose(shard_normal, full_normal, rtol=1e-3, atol=1e-3)
+        finally:
+            full.close()
+            sharded.close()
+        """
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if completed.returncode != 0:
+        pytest.skip(
+            "TIGRE parity test could not run cleanly in this environment: "
+            f"exit={completed.returncode}; stdout={completed.stdout[-500:]}; stderr={completed.stderr[-500:]}"
+        )

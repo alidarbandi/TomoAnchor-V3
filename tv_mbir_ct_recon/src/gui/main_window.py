@@ -22,6 +22,7 @@ from ..alignment_center import (
 from ..geometry_tigre import angles_for_tigre, params_from_config
 from ..gpu_pdhg_memory import plan_gpu_pdhg_memory
 from ..gpu_utils import resolve_gpu_selection
+from ..tigre_device_backend import device_tigre_backend_info
 from ..zsharded_memory import plan_zsharded_admm_memory
 from ..io_utils import crop_2d, estimate_stack_memory_gb, read_tiff_float32, save_stack_folder
 from ..metadata_zeiss import (
@@ -1074,8 +1075,17 @@ class TVMBIRMainWindow(QMainWindow):
         self.v3_shard_count.setEditable(True)
         self.v3_shard_count.addItems(["auto", "1", "2", "4", "8"])
         self.v3_residency_mode = QComboBox()
-        self.v3_residency_mode.addItems(["auto", "staged_tigre", "device_tigre", "device_tigre_resident"])
+        self.v3_residency_mode.addItems(["auto", "staged_tigre", "device_tigre", "device_tigre_hybrid", "device_tigre_streamed", "device_tigre_resident"])
         self.v3_strict_residency = QCheckBox("Require strict GPU residency")
+        self.v3_vram_safety_fraction = self._double(0.01, 1.0, 0.80, 4)
+        self.v3_min_free_vram_gb = self._double(0.0, 1000.0, 2.0, 2)
+        self.v3_projection_residency = QComboBox()
+        self.v3_projection_residency.addItems(["auto", "full_stack_gpu", "windowed_gpu", "host_pinned"])
+        self.v3_vector_cache_policy = QComboBox()
+        self.v3_vector_cache_policy.addItems(["auto", "off", "full_current_vector", "shard_group", "lru"])
+        self.v3_projection_window_views = QLineEdit("auto")
+        self.v3_shard_group_slices = QLineEdit("auto")
+        self.v3_require_full_residency = QCheckBox("Require full V3 solver residency")
         self.v3_gmres_restart = self._spin(1, 1000, 12)
         self.v3_gmres_max_iterations = self._spin(1, 10000, 30)
         self.v3_gmres_tolerance = self._double(1e-12, 1.0, 1e-4, 10)
@@ -1119,6 +1129,13 @@ class TVMBIRMainWindow(QMainWindow):
         self._add_mbir_row(layout, "v3_shard_count", "V3 z-shards", self.v3_shard_count)
         self._add_mbir_row(layout, "v3_residency_mode", "V3 residency", self.v3_residency_mode)
         self._add_mbir_row(layout, "v3_strict_residency", None, self.v3_strict_residency)
+        self._add_mbir_row(layout, "v3_vram_safety_fraction", "V3 VRAM safety", self.v3_vram_safety_fraction)
+        self._add_mbir_row(layout, "v3_min_free_vram_gb", "V3 min free VRAM GB", self.v3_min_free_vram_gb)
+        self._add_mbir_row(layout, "v3_projection_residency", "V3 projection residency", self.v3_projection_residency)
+        self._add_mbir_row(layout, "v3_vector_cache_policy", "V3 vector cache", self.v3_vector_cache_policy)
+        self._add_mbir_row(layout, "v3_projection_window_views", "V3 projection window", self.v3_projection_window_views)
+        self._add_mbir_row(layout, "v3_shard_group_slices", "V3 shard group slices", self.v3_shard_group_slices)
+        self._add_mbir_row(layout, "v3_require_full_residency", None, self.v3_require_full_residency)
         self._add_mbir_row(layout, "v3_gmres_restart", "V3 GMRES restart", self.v3_gmres_restart)
         self._add_mbir_row(layout, "v3_gmres_max_iterations", "V3 GMRES max iter.", self.v3_gmres_max_iterations)
         self._add_mbir_row(layout, "v3_gmres_tolerance", "V3 GMRES tolerance", self.v3_gmres_tolerance)
@@ -1355,6 +1372,15 @@ class TVMBIRMainWindow(QMainWindow):
         cfg.zsharded_admm.shard_count = "auto" if shard_text.lower() == "auto" else int(shard_text)
         cfg.zsharded_admm.residency_mode = self.v3_residency_mode.currentText()
         cfg.zsharded_admm.require_strict_gpu_residency = self.v3_strict_residency.isChecked()
+        cfg.zsharded_admm.vram_safety_fraction = self.v3_vram_safety_fraction.value()
+        cfg.zsharded_admm.min_free_vram_gb = self.v3_min_free_vram_gb.value()
+        cfg.zsharded_admm.projection_residency = self.v3_projection_residency.currentText()
+        cfg.zsharded_admm.vector_cache_policy = self.v3_vector_cache_policy.currentText()
+        window_text = self.v3_projection_window_views.text().strip() or "auto"
+        group_text = self.v3_shard_group_slices.text().strip() or "auto"
+        cfg.zsharded_admm.projection_window_views = "auto" if window_text.lower() == "auto" else max(1, int(window_text))
+        cfg.zsharded_admm.shard_group_slices = "auto" if group_text.lower() == "auto" else max(1, int(group_text))
+        cfg.zsharded_admm.require_full_solver_residency = self.v3_require_full_residency.isChecked()
         cfg.zsharded_admm.projection_batch_size = self.projection_batch_size.value()
         cfg.zsharded_admm.lambda_tv = cfg.mbir.lambda_tv
         cfg.zsharded_admm.rho = cfg.mbir.rho
@@ -1491,6 +1517,13 @@ class TVMBIRMainWindow(QMainWindow):
         self.v3_shard_count.setCurrentText(str(cfg.zsharded_admm.shard_count))
         self.v3_residency_mode.setCurrentText(cfg.zsharded_admm.residency_mode)
         self.v3_strict_residency.setChecked(cfg.zsharded_admm.require_strict_gpu_residency)
+        self.v3_vram_safety_fraction.setValue(cfg.zsharded_admm.vram_safety_fraction)
+        self.v3_min_free_vram_gb.setValue(cfg.zsharded_admm.min_free_vram_gb)
+        self.v3_projection_residency.setCurrentText(cfg.zsharded_admm.projection_residency)
+        self.v3_vector_cache_policy.setCurrentText(cfg.zsharded_admm.vector_cache_policy)
+        self.v3_projection_window_views.setText(str(cfg.zsharded_admm.projection_window_views))
+        self.v3_shard_group_slices.setText(str(cfg.zsharded_admm.shard_group_slices))
+        self.v3_require_full_residency.setChecked(cfg.zsharded_admm.require_full_solver_residency)
         self.v3_gmres_restart.setValue(cfg.zsharded_admm.gmres_restart)
         self.v3_gmres_max_iterations.setValue(cfg.zsharded_admm.gmres_max_iterations)
         self.v3_gmres_tolerance.setValue(cfg.zsharded_admm.gmres_tolerance)
@@ -3035,8 +3068,13 @@ class TVMBIRMainWindow(QMainWindow):
                 projection_batch_size=int(cfg.zsharded_admm.projection_batch_size),
                 shard_count=cfg.zsharded_admm.shard_count,
                 gpu_count=runtime.selected_gpu_count,
+                gpu_ids=runtime.gpu_selection.gpu_ids,
                 residency_mode=str(cfg.zsharded_admm.residency_mode),
                 gmres_restart=int(cfg.zsharded_admm.gmres_restart),
+                config=cfg.zsharded_admm,
+                system_memory_info=runtime.system_info,
+                gpu_memory_infos=runtime.selected_gpu_infos,
+                native_bridge_available=device_tigre_backend_info().available if cfg.gpu.use_gpu else False,
             )
             lines.extend(["", *v3_plan.report_lines()])
         return lines
@@ -3407,8 +3445,13 @@ class TVMBIRMainWindow(QMainWindow):
                 projection_batch_size=int(cfg.zsharded_admm.projection_batch_size),
                 shard_count=cfg.zsharded_admm.shard_count,
                 gpu_count=selected_gpu_count,
+                gpu_ids=gpu_selection.gpu_ids,
                 residency_mode=str(cfg.zsharded_admm.residency_mode),
                 gmres_restart=int(cfg.zsharded_admm.gmres_restart),
+                config=cfg.zsharded_admm,
+                system_memory_info=system_info,
+                gpu_memory_infos=selected_gpu_infos,
+                native_bridge_available=device_tigre_backend_info().available if cfg.gpu.use_gpu else False,
             )
         operator_memory_mode = cfg.mbir.memory_mode
         if effective_solver in {"pdhg_low_memory", "streaming_subset_tv"} and cfg.mbir.memory_mode == "ordered_subsets":
@@ -3504,7 +3547,7 @@ class TVMBIRMainWindow(QMainWindow):
                     "TIGRE z-sharded ADMM-GMRES preflight",
                     "-------------------------------------",
                     "V3 preserves TIGRE Ax/matched Atb physics and globally couples z-shards through summed projections.",
-                    "device_tigre streams one active z-shard through the native CuPy bridge; device_tigre_resident keeps all solver shards on GPU.",
+                    "device_tigre_hybrid keeps solver state host-canonical while caching TIGRE inputs/projections on GPU; device_tigre_streamed is the legacy fallback.",
                     *v3_plan.report_lines(),
                 ]
             )

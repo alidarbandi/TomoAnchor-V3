@@ -1,7 +1,7 @@
 # TomoAnchor V3 Installation Guide
 
 This guide installs TomoAnchor V3 for GUI use, headless reconstruction, and the optional strict
-`device_tigre` GPU-resident V3 solver.
+`device_tigre_hybrid` GPU-residency V3 solver.
 
 ## Hardware Targets
 
@@ -26,7 +26,7 @@ For strict `device_tigre` residency you also need native build tools:
 - Linux: GCC/G++ compatible with your CUDA Toolkit.
 - Cython.
 
-`staged_tigre` does not require compiling the native bridge. `device_tigre` does.
+`staged_tigre` does not require compiling the native bridge. `device_tigre_hybrid`, `device_tigre_streamed`, and `device_tigre_resident` do.
 
 ## Clone
 
@@ -78,7 +78,7 @@ python tomoanchor_gpu_v3.py --config tv_mbir_ct_recon/examples/zsharded_admm_deb
 Workstation example:
 
 ```powershell
-python tomoanchor_gpu_v3.py --config tv_mbir_ct_recon/examples/zsharded_admm_a5000.yaml --run-mbir --gpus 0 --v3-residency staged_tigre
+python tomoanchor_gpu_v3.py --config tv_mbir_ct_recon/examples/zsharded_admm_a5000.yaml --run-mbir --gpus 0 --v3-residency auto
 ```
 
 Multi-GPU/H100 example:
@@ -119,7 +119,7 @@ python -c "import sys; sys.path.insert(0, 'tv_mbir_ct_recon'); from src.tigre_de
 Then run strict residency:
 
 ```powershell
-python tomoanchor_gpu_v3.py --config tv_mbir_ct_recon/examples/zsharded_admm_debug_small.yaml --run-mbir --solver tigre_zsharded_admm_gmres --v3-residency device_tigre --require-strict-gpu-residency
+python tomoanchor_gpu_v3.py --config tv_mbir_ct_recon/examples/zsharded_admm_debug_small.yaml --run-mbir --solver tigre_zsharded_admm_gmres --v3-residency auto --require-strict-gpu-residency
 ```
 
 ## Windows Notes
@@ -157,9 +157,11 @@ starting points for A5000/H100 jobs.
 
 ## Residency Modes
 
-- `staged_tigre`: Uses stock TIGRE Python wrappers. Preserves TIGRE physics, but stages arrays through host memory.
-- `device_tigre`: Uses the native CuPy device-pointer bridge. This is the strict GPU-resident mode.
-- `auto`: Uses `device_tigre` when the bridge is importable; otherwise uses `staged_tigre` unless strict residency is required.
+- `staged_tigre`: Uses stock TIGRE Python wrappers. Preserves TIGRE physics, but is not strict native device-pointer residency.
+- `device_tigre_hybrid`: Uses the native CuPy device-pointer bridge with host-canonical GMRES state plus VRAM-aware shard/projection caching. Old `device_tigre` configs map here.
+- `device_tigre_streamed`: Legacy one-active-shard native fallback.
+- `device_tigre_resident`: Full CuPy solver residency, only when the planner proves it fits.
+- `auto`: Chooses the safest available resident/hybrid/streamed/staged strategy and fails closed when strict residency is required.
 
 ## Validation
 

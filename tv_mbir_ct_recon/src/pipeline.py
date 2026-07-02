@@ -53,6 +53,7 @@ from .plotting import save_metrics_plots, save_volume_preview
 from .preprocessing import prepare_tigre_projection_input, run_preprocessing
 from .subset_tv_mbir import StreamingSubsetTVReconstructor
 from .tigre_ops import TigreConeBeamOperator, fdk_initialization, gpu_diagnostics, run_fdk_reconstruction
+from .tigre_device_backend import device_tigre_backend_info
 from .zshard_geometry import partition_volume_z
 from .zsharded_memory import plan_zsharded_admm_memory
 
@@ -481,8 +482,13 @@ def execute_pipeline(
             projection_batch_size=int(config.zsharded_admm.projection_batch_size),
             shard_count=config.zsharded_admm.shard_count,
             gpu_count=selected_gpu_count,
+            gpu_ids=selected_gpu_ids,
             residency_mode=str(config.zsharded_admm.residency_mode),
             gmres_restart=int(config.zsharded_admm.gmres_restart),
+            config=config.zsharded_admm,
+            system_memory_info=system_memory,
+            gpu_memory_infos=selected_gpu_infos,
+            native_bridge_available=device_tigre_backend_info().available if config.gpu.use_gpu else False,
         )
         memory_lines.extend(["", *v3_memory_plan.report_lines()])
     memory_lines.extend(gpu_selection.warnings)
@@ -529,9 +535,9 @@ def execute_pipeline(
     )
     if effective_solver == "tigre_zsharded_admm_gmres":
         gpu_lines.append(
-            "V3 staged_tigre uses stock TIGRE Ax/matched Atb with z-sharded global projection coupling; "
-            "device_tigre streams one active z-shard through the TomoAnchor native CuPy device-pointer bridge; "
-            "device_tigre_resident keeps all solver shards on selected GPUs."
+            "V3 staged_tigre uses stock TIGRE Ax/matched Atb; device_tigre_hybrid is the production native "
+            "host-canonical/cache-resident path; device_tigre_streamed is the legacy one-shard fallback; "
+            "device_tigre_resident is used only when the full ADMM-GMRES state fits safely."
         )
     write_text_lines(folders.root / "diagnostics.txt", transpose_report + geom_lines + [""] + memory_lines + [""] + gpu_lines)
     if v3_memory_plan is not None:
@@ -747,13 +753,15 @@ def execute_pipeline(
 
             shards = partition_volume_z(
                 tuple(params.volume_voxels),
-                config.zsharded_admm.shard_count,
+                v3_memory_plan.shard_count if v3_memory_plan is not None else config.zsharded_admm.shard_count,
                 min_slices=1,
                 gpu_ids=selected_gpu_ids,
             )
             zshard_plan = {
                 "solver": "tigre_zsharded_admm_gmres",
                 "residency_mode_requested": str(config.zsharded_admm.residency_mode),
+                "residency_mode_effective": None if v3_memory_plan is None else v3_memory_plan.effective_mode,
+                "execution_strategy": None if v3_memory_plan is None else v3_memory_plan.execution_strategy,
                 "require_strict_gpu_residency": bool(config.zsharded_admm.require_strict_gpu_residency),
                 "shards": [shard.to_dict() for shard in shards],
             }
@@ -768,6 +776,8 @@ def execute_pipeline(
                 projection_batch_size=int(config.zsharded_admm.projection_batch_size),
                 residency_mode=str(config.zsharded_admm.residency_mode),
                 require_strict_gpu_residency=bool(config.zsharded_admm.require_strict_gpu_residency),
+                config=config.zsharded_admm,
+                hybrid_plan=v3_memory_plan,
                 logger=log.write,
                 cancel_check=cancel_check,
             )
@@ -843,7 +853,14 @@ def execute_pipeline(
                 log.write(
                     "V3 TIGRE operator timing: "
                     f"forward {operator.timing.forward_calls} calls / {operator.timing.forward_seconds:.2f} s, "
-                    f"backproject {operator.timing.backproject_calls} calls / {operator.timing.backproject_seconds:.2f} s"
+                    f"backproject {operator.timing.backproject_calls} calls / {operator.timing.backproject_seconds:.2f} s, "
+                    f"H2D volume {operator.timing.h2d_volume_gib:.2f} GiB, "
+                    f"D2H volume {operator.timing.d2h_volume_gib:.2f} GiB, "
+                    f"H2D projection {operator.timing.h2d_projection_gib:.2f} GiB, "
+                    f"D2H projection {operator.timing.d2h_projection_gib:.2f} GiB, "
+                    f"cache hits/misses {operator.timing.device_cache_hits}/{operator.timing.device_cache_misses}, "
+                    f"buffer reuses/allocations {operator.timing.buffer_reuses}/{operator.timing.buffer_allocations}, "
+                    f"pool trims {operator.timing.pool_trims}"
                 )
             finally:
                 operator.close()

@@ -46,7 +46,7 @@ python app.py --config examples/fast_recon_config.yaml --run-fast-qc --fast-run-
 Run V3 TIGRE z-sharded ADMM-GMRES:
 
 ```powershell
-python ../tomoanchor_gpu_v3.py --config examples/zsharded_admm_debug_small.yaml --solver tigre_zsharded_admm_gmres --z-shards 2 --v3-residency staged_tigre
+python ../tomoanchor_gpu_v3.py --config examples/zsharded_admm_debug_small.yaml --solver tigre_zsharded_admm_gmres --z-shards 2 --v3-residency auto
 ```
 
 ## Data Model
@@ -239,10 +239,11 @@ The z-sharded operator is globally coupled. For every matvec it computes `sum_s 
 
 Residency modes:
 
-- `staged_tigre`: current production mode. Stock Python TIGRE accepts NumPy arrays, so solver calls stage through host memory while preserving TIGRE physics.
-- `device_tigre`: strict native bridge backend. It keeps ADMM-GMRES solver vectors host-resident, streams one z-shard at a time to GPU, and calls TIGRE CUDA kernels through the TomoAnchor native CuPy device-pointer bridge. On each machine/env, first run `python tools/build_tigre_device_backend.py --preflight-only`, then `python tools/build_tigre_device_backend.py --tigre-source tools/TIGRE`.
-- `device_tigre_resident`: full CuPy-resident backend. It keeps all V3 solver shards on the selected GPUs and is only appropriate when the whole ADMM-GMRES state fits in aggregate VRAM.
-- `auto`: selects `device_tigre` when the native bridge is importable, otherwise `staged_tigre`. If `require_strict_gpu_residency: true`, it fails closed instead of falling back.
+- `staged_tigre`: stock TIGRE NumPy-wrapper fallback. It preserves TIGRE physics but is not strict native device-pointer residency.
+- `device_tigre_hybrid`: production native bridge mode. ADMM-GMRES vectors remain host-canonical, while current TIGRE input shards, projection data/windows, and reusable work buffers are cached on GPU according to `v3_memory_plan.json`.
+- `device_tigre_streamed`: legacy one-active-shard native bridge fallback.
+- `device_tigre_resident`: full CuPy-resident backend, selected only when the planner proves the complete ADMM-GMRES state fits safely.
+- `auto`: chooses resident, hybrid full-current-vector, hybrid shard-group, streamed, or staged fallback. Old `device_tigre` configs now mean `device_tigre_hybrid`.
 
 V3 writes additional diagnostics into each run folder:
 
@@ -265,6 +266,8 @@ Troubleshooting:
 - Strict residency failure: run `python tools/build_tigre_device_backend.py --preflight-only`, build/install the native `device_tigre` bridge, or set `require_strict_gpu_residency: false` to use `staged_tigre`.
 - GMRES stagnation: increase `gmres_restart` or `gmres_max_iterations`, check geometry, and reduce `rho` if the TV penalty dominates.
 - Projection batch too large: lower `zsharded_admm.projection_batch_size`.
+- VRAM pressure in V3: keep `residency_mode: auto`, increase `shard_count`, lower `projection_window_views`, or use `device_tigre_streamed`; do not force resident mode.
+- Host RAM pressure in V3: lower `gmres_restart`, lower test iteration counts, use more RAM, or reduce the reconstruction grid/ROI.
 - Sharded parity failure: run the small TIGRE parity tests and verify the global z offset formula has not been changed.
 
 ## Important Conventions

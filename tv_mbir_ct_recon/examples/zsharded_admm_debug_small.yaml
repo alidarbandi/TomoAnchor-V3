@@ -19,7 +19,7 @@ gpu:
 zsharded_admm:
   enabled: true
   shard_count: 2
-  residency_mode: "staged_tigre"
+  residency_mode: "auto"
   require_strict_gpu_residency: false
   projection_batch_size: 4
   gmres_restart: 6

@@ -59,16 +59,68 @@ class DeviceTigreBackend:
         with xp_device(self.cp, output_device_id):
             return self.cp.ascontiguousarray(self.cp.asarray(projections, dtype=self.cp.float32))
 
+    def ensure_device_float32_contiguous(self, array: Any, gpu_id: int | None = None):
+        with xp_device(self.cp, gpu_id):
+            module = self.cp.get_array_module(array)
+            if module is self.cp:
+                out = array
+                if gpu_id is not None and _array_device_id(out) != int(gpu_id):
+                    out = self.cp.asarray(out, dtype=self.cp.float32)
+                if out.dtype != self.cp.float32:
+                    out = out.astype(self.cp.float32, copy=False)
+                if not out.flags.c_contiguous:
+                    out = self.cp.ascontiguousarray(out)
+                return out
+            return self.cp.ascontiguousarray(self.cp.asarray(array, dtype=self.cp.float32))
+
+    def validate_device_output(self, array: Any, shape: tuple[int, ...], dtype: Any = None, gpu_id: int | None = None) -> None:
+        if self.cp.get_array_module(array) is not self.cp:
+            raise TypeError("Device TIGRE output buffer must be a CuPy array.")
+        expected_dtype = self.cp.dtype(dtype or self.cp.float32)
+        if tuple(int(value) for value in array.shape) != tuple(int(value) for value in shape):
+            raise ValueError(f"Device TIGRE output shape {tuple(array.shape)} does not match expected {tuple(shape)}.")
+        if self.cp.dtype(array.dtype) != expected_dtype:
+            raise ValueError(f"Device TIGRE output dtype {array.dtype} does not match expected {expected_dtype}.")
+        if not array.flags.c_contiguous:
+            raise ValueError("Device TIGRE output buffer must be C-contiguous.")
+        if gpu_id is not None and _array_device_id(array) != int(gpu_id):
+            raise ValueError(f"Device TIGRE output buffer is on GPU {_array_device_id(array)}, expected GPU {gpu_id}.")
+
     def forward_shard(self, volume: Any, geo: Any, angles: np.ndarray, output_device_id: int | None = None):
         geox, angle_array = self._prepared_geometry_and_angles(geo, angles)
         gpuids = self._gpuids_for_forward(angle_array.shape[0])
-        volume = self.cp.ascontiguousarray(self.cp.asarray(volume, dtype=self.cp.float32))
+        volume = self.ensure_device_float32_contiguous(volume, gpu_id=output_device_id)
         expected_shape = tuple(int(value) for value in geox.nVoxel)
         if tuple(int(value) for value in volume.shape) != expected_shape:
             raise ValueError(f"Device TIGRE Ax volume shape {volume.shape} does not match geo.nVoxel {expected_shape}.")
         rows, cols = (int(value) for value in geox.nDetector)
         with self._output_device(output_device_id, volume):
             out = self.cp.empty((len(angle_array), rows, cols), dtype=self.cp.float32)
+        self.forward_shard_into(volume, geox, angle_array, out, output_device_id=output_device_id, prepared=(geox, angle_array, gpuids))
+        return out
+
+    def forward_shard_into(
+        self,
+        volume: Any,
+        geo: Any,
+        angles: np.ndarray,
+        out: Any,
+        *,
+        output_device_id: int | None = None,
+        prepared: tuple[Any, np.ndarray, Any] | None = None,
+    ) -> None:
+        if prepared is None:
+            geox, angle_array = self._prepared_geometry_and_angles(geo, angles)
+            gpuids = self._gpuids_for_forward(angle_array.shape[0])
+        else:
+            geox, angle_array, gpuids = prepared
+        output_device_id = output_device_id if output_device_id is not None else _array_device_id(out)
+        volume = self.ensure_device_float32_contiguous(volume, gpu_id=output_device_id)
+        expected_shape = tuple(int(value) for value in geox.nVoxel)
+        if tuple(int(value) for value in volume.shape) != expected_shape:
+            raise ValueError(f"Device TIGRE Ax volume shape {volume.shape} does not match geo.nVoxel {expected_shape}.")
+        rows, cols = (int(value) for value in geox.nDetector)
+        self.validate_device_output(out, (len(angle_array), rows, cols), self.cp.float32, output_device_id)
         self.ax_extension.ax_device(
             int(volume.data.ptr),
             int(out.data.ptr),
@@ -79,7 +131,7 @@ class DeviceTigreBackend:
             str(getattr(geox, "mode", "cone")),
             gpuids,
         )
-        return out
+        return None
 
     def backproject_shard(
         self,
@@ -90,7 +142,7 @@ class DeviceTigreBackend:
     ):
         geox, angle_array = self._prepared_geometry_and_angles(geo, angles)
         gpuids = self._gpuids_for_backprojection(int(geox.nVoxel[0]))
-        projections = self.cp.ascontiguousarray(self.cp.asarray(projections, dtype=self.cp.float32))
+        projections = self.ensure_device_float32_contiguous(projections, gpu_id=output_device_id)
         expected_shape = (int(angle_array.shape[0]), int(geox.nDetector[0]), int(geox.nDetector[1]))
         if tuple(int(value) for value in projections.shape) != expected_shape:
             raise ValueError(
@@ -98,6 +150,32 @@ class DeviceTigreBackend:
             )
         with self._output_device(output_device_id, projections):
             out = self.cp.empty(tuple(int(value) for value in geox.nVoxel), dtype=self.cp.float32)
+        self.backproject_shard_into(projections, geox, angle_array, out, output_device_id=output_device_id, prepared=(geox, angle_array, gpuids))
+        return out
+
+    def backproject_shard_into(
+        self,
+        projections: Any,
+        geo: Any,
+        angles: np.ndarray,
+        out: Any,
+        *,
+        output_device_id: int | None = None,
+        prepared: tuple[Any, np.ndarray, Any] | None = None,
+    ) -> None:
+        if prepared is None:
+            geox, angle_array = self._prepared_geometry_and_angles(geo, angles)
+            gpuids = self._gpuids_for_backprojection(int(geox.nVoxel[0]))
+        else:
+            geox, angle_array, gpuids = prepared
+        output_device_id = output_device_id if output_device_id is not None else _array_device_id(out)
+        projections = self.ensure_device_float32_contiguous(projections, gpu_id=output_device_id)
+        expected_shape = (int(angle_array.shape[0]), int(geox.nDetector[0]), int(geox.nDetector[1]))
+        if tuple(int(value) for value in projections.shape) != expected_shape:
+            raise ValueError(
+                f"Device TIGRE Atb projection shape {tuple(projections.shape)} does not match {expected_shape}."
+            )
+        self.validate_device_output(out, tuple(int(value) for value in geox.nVoxel), self.cp.float32, output_device_id)
         self.atb_extension.atb_device(
             int(projections.data.ptr),
             int(out.data.ptr),
@@ -108,7 +186,7 @@ class DeviceTigreBackend:
             str(getattr(geox, "mode", "cone")),
             gpuids,
         )
-        return out
+        return None
 
     def _prepared_geometry_and_angles(self, geo: Any, angles: np.ndarray) -> tuple[Any, np.ndarray]:
         geox = copy.deepcopy(geo)
@@ -154,3 +232,10 @@ class DeviceTigreBackend:
     def _log(self, message: str) -> None:
         if self.logger is not None:
             self.logger(message)
+
+
+def _array_device_id(array: Any) -> int | None:
+    device = getattr(array, "device", None)
+    if device is None:
+        return None
+    return getattr(device, "id", None)
