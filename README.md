@@ -4,7 +4,7 @@ TomoAnchor V3 is a Zeiss Versa cone-beam CT reconstruction application with a de
 
 The root launchers are `mbir.py`, `tomoanchor_gpu_pdhg.py`, and `tomoanchor_gpu_v3.py`. The implementation lives under `tv_mbir_ct_recon/`.
 
-For setup instructions, CUDA/TIGRE requirements, and `device_tigre` build steps, see [INSTALLATION.md](INSTALLATION.md).
+For setup instructions, CUDA/TIGRE requirements, packages, and `device_tigre` build steps, see [ENVIRONMENT_SETUP.md](ENVIRONMENT_SETUP.md) and [INSTALLATION.md](INSTALLATION.md).
 
 ## What Is Included
 
