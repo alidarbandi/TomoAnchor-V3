@@ -4274,7 +4274,9 @@ def _solver_detail_text(solver: str, metric: object) -> str:
         iterations = getattr(metric, "gmres_iterations", 0)
         restart = getattr(metric, "gmres_restart", 0)
         mode = getattr(metric, "residency_mode", "")
-        return f"GMRES {int(iterations)} iter. | restart {int(restart)} | residual {float(residual):.3e} | {mode}"
+        strategy = getattr(metric, "execution_strategy", "")
+        strategy_text = f" | {strategy}" if str(strategy or "").strip() else ""
+        return f"GMRES {int(iterations)} iter. | restart {int(restart)} | residual {float(residual):.3e} | {mode}{strategy_text}"
     if normalized == "anchored_streaming_subset_tv":
         qc = getattr(metric, "qc_anchor_residual", float("nan"))
         return f"Anchored subset update | QC residual {float(qc):.3e}"

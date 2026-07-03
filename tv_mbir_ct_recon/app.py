@@ -75,8 +75,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--gpus", type=str, help="Override GPU selection, e.g. auto, single, or 0,1")
     parser.add_argument("--batch-views", type=str, help="Override GPU-resident projection batch views or 'auto'")
     parser.add_argument("--tv-dual-dtype", type=str, choices=["float16", "float32"], help="Override GPU-resident TV dual dtype")
-    parser.add_argument("--checkpoint-every", type=int, help="GPU-resident checkpoint interval")
-    parser.add_argument("--preview-every", type=int, help="GPU-resident preview interval")
+    parser.add_argument("--checkpoint-every", type=int, help="GPU-resident/V3 checkpoint interval")
+    parser.add_argument("--preview-every", type=int, help="GPU-resident/V3 preview interval")
+    parser.add_argument("--metrics-every", type=int, help="GPU-resident/V3 metrics interval")
     parser.add_argument("--cluster-mode", action="store_true", help="Run CLI MBIR in headless cluster mode")
     parser.add_argument("--z-shards", type=str, help="V3 z-shard count: auto or an integer")
     parser.add_argument(
@@ -186,8 +187,13 @@ def _apply_cli_overrides(config: AppConfig, args: argparse.Namespace) -> None:
         config.mbir.pdhg_dual_dtype = str(args.tv_dual_dtype)
     if args.checkpoint_every is not None:
         config.gpu_pdhg.checkpoint_every = max(1, int(args.checkpoint_every))
+        config.zsharded_admm.checkpoint_every = max(1, int(args.checkpoint_every))
     if args.preview_every is not None:
         config.gpu_pdhg.preview_every = max(1, int(args.preview_every))
+        config.zsharded_admm.preview_every = max(1, int(args.preview_every))
+    if args.metrics_every is not None:
+        config.gpu_pdhg.metrics_every = max(1, int(args.metrics_every))
+        config.zsharded_admm.metrics_every = max(1, int(args.metrics_every))
     if args.cluster_mode:
         config.gpu_pdhg.cluster_mode = True
     if args.z_shards:

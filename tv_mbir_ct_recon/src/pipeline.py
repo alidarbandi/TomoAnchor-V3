@@ -15,7 +15,7 @@ from .distributed_tigre import estimate_distributed_full_data_overhead_gb
 from .geometry_tigre import angles_for_tigre, geometry_report, params_from_config
 from .gpu_utils import resolve_gpu_selection
 from .gpu_pdhg_memory import plan_gpu_pdhg_memory
-from .io_utils import read_tiff_float32, save_image
+from .io_utils import read_tiff_float32, replace_file_atomically, save_image, save_png_image, temporary_output_path
 from .logging_utils import MemoryLog, write_text_lines
 from .metadata_zeiss import (
     ANGLE_HINTS,
@@ -103,6 +103,155 @@ def extract_preview_slice_for_gui(
     else:
         image = vol[slice_index]
     return np.ascontiguousarray(image, dtype=np.float32), view, slice_index, slice_counts
+
+
+def _save_numpy_atomic(path: str | Path, array: np.ndarray) -> Path:
+    output = Path(path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temp = temporary_output_path(output, suffix=".npy.tmp")
+    with temp.open("wb") as handle:
+        np.save(handle, np.asarray(array, dtype=np.float32), allow_pickle=False)
+    return replace_file_atomically(temp, output)
+
+
+def _write_json_atomic(path: str | Path, payload: dict[str, object]) -> Path:
+    output = Path(path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temp = temporary_output_path(output, suffix=".json.tmp")
+    temp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return replace_file_atomically(temp, output)
+
+
+def _metric_status_payload(
+    metric: object,
+    *,
+    event: str,
+    solver: str,
+    max_iterations: int,
+    paths: dict[str, str] | None = None,
+) -> dict[str, object]:
+    return {
+        "event": str(event),
+        "solver": str(solver),
+        "iteration": int(getattr(metric, "iteration", 0) or 0),
+        "max_iterations": int(max_iterations),
+        "objective": float(getattr(metric, "objective", float("nan"))),
+        "data_fidelity": float(getattr(metric, "data_fidelity", float("nan"))),
+        "relative_x_change": float(getattr(metric, "relative_x_change", float("nan"))),
+        "gmres_relative_residual": float(getattr(metric, "gmres_relative_residual", float("nan"))),
+        "gmres_iterations": int(getattr(metric, "gmres_iterations", 0) or 0),
+        "residency_mode": str(getattr(metric, "residency_mode", "") or ""),
+        "execution_strategy": str(getattr(metric, "execution_strategy", "") or ""),
+        "elapsed_s": float(getattr(metric, "elapsed_s", 0.0) or 0.0),
+        "paths": dict(paths or {}),
+    }
+
+
+def _save_v3_live_metrics(
+    folders: RunFolders,
+    metrics: list[object],
+    latest_metric: object,
+    *,
+    solver: str,
+    max_iterations: int,
+) -> dict[str, str]:
+    paths = {"metrics_csv": str(write_metrics_csv(folders.metrics / "metrics.csv", metrics))}
+    save_metrics_plots(folders.metrics, metrics)
+    _write_json_atomic(
+        folders.metrics / "live_status.json",
+        _metric_status_payload(
+            latest_metric,
+            event="metrics",
+            solver=solver,
+            max_iterations=max_iterations,
+            paths=paths,
+        ),
+    )
+    return paths
+
+
+def _save_v3_live_preview(
+    folders: RunFolders,
+    metric: object,
+    preview_payload: dict[str, object],
+    *,
+    solver: str,
+    max_iterations: int,
+) -> dict[str, str]:
+    image = np.ascontiguousarray(preview_payload.get("preview_image"), dtype=np.float32)
+    view = str(preview_payload.get("preview_view") or "Axial")
+    slice_index = int(preview_payload.get("preview_slice_index") or 0)
+    iteration = int(getattr(metric, "iteration", 0) or 0)
+    safe_view = view.lower().replace(" ", "_")
+    preview_folder = folders.snapshots / "previews"
+    stem = f"v3_preview_iter_{iteration:06d}_{safe_view}_{slice_index:04d}"
+    paths = {
+        "preview_latest_tif": str(save_image(folders.mbir / "mbir_live_preview.tif", image)),
+        "preview_latest_png": str(save_png_image(folders.mbir / "mbir_live_preview.png", image)),
+        "preview_latest_npy": str(_save_numpy_atomic(folders.mbir / "mbir_live_preview.npy", image)),
+        "preview_iteration_tif": str(save_image(preview_folder / f"{stem}.tif", image)),
+        "preview_iteration_png": str(save_png_image(preview_folder / f"{stem}.png", image)),
+        "preview_iteration_npy": str(_save_numpy_atomic(preview_folder / f"{stem}.npy", image)),
+    }
+    payload = _metric_status_payload(
+        metric,
+        event="preview",
+        solver=solver,
+        max_iterations=max_iterations,
+        paths=paths,
+    )
+    payload["preview"] = {
+        "view": view,
+        "slice_index": slice_index,
+        "slice_counts": preview_payload.get("preview_slice_counts", {}),
+    }
+    _write_json_atomic(folders.mbir / "live_status.json", payload)
+    return paths
+
+
+def _save_v3_live_checkpoint(
+    output: OutputManager,
+    folders: RunFolders,
+    volume: np.ndarray,
+    fdk_volume: np.ndarray | None,
+    metric: object,
+    *,
+    solver: str,
+    max_iterations: int,
+) -> dict[str, str]:
+    checkpoint = np.ascontiguousarray(volume, dtype=np.float32)
+    final_npy, _ = output.save_volume_outputs(folders.mbir, "mbir_final_volume", checkpoint, save_tif=False)
+    checkpoint_npy, _ = output.save_volume_outputs(folders.mbir, "mbir_checkpoint_latest", checkpoint, save_tif=False)
+    paths = {
+        "rolling_final_volume_npy": str(final_npy),
+        "checkpoint_latest_npy": str(checkpoint_npy),
+        "checkpoint_preview_png": str(
+            save_volume_preview(
+                folders.mbir / "mbir_checkpoint_latest_preview.png",
+                checkpoint,
+                f"V3 ADMM-GMRES checkpoint iteration {int(getattr(metric, 'iteration', 0) or 0)}",
+            )
+        ),
+    }
+    if fdk_volume is not None:
+        paths["checkpoint_minus_fdk_preview_png"] = str(
+            save_volume_preview(
+                folders.mbir / "mbir_checkpoint_minus_fdk_preview.png",
+                checkpoint - fdk_volume,
+                "V3 ADMM-GMRES checkpoint minus FDK",
+            )
+        )
+    _write_json_atomic(
+        folders.mbir / "checkpoint_status.json",
+        _metric_status_payload(
+            metric,
+            event="checkpoint",
+            solver=solver,
+            max_iterations=max_iterations,
+            paths=paths,
+        ),
+    )
+    return paths
 
 
 def execute_pipeline(
@@ -805,7 +954,12 @@ def execute_pipeline(
             write_text_lines(folders.root / "v3_operator_report.txt", operator_lines)
             log.extend(operator_lines)
 
-            checkpoint_metrics: list[object] = []
+            live_metrics: list[object] = []
+            max_v3_iterations = int(
+                config.zsharded_admm.max_admm_iterations
+                if config.zsharded_admm.max_admm_iterations is not None
+                else config.mbir.max_admm_iterations
+            )
 
             def v3_progress(progress_event, volume=None) -> None:
                 if isinstance(progress_event, dict) and progress_event.get("kind") == "gmres_progress":
@@ -815,10 +969,65 @@ def execute_pipeline(
                         mbir_progress_callback(payload)
                     return
                 metrics = progress_event
-                checkpoint_metrics.append(metrics)
+                preview_payload = volume if isinstance(volume, dict) else {}
+                metrics_due = bool(preview_payload.get("metrics_due", True))
+                preview_due = bool(preview_payload.get("preview_due", preview_payload.get("preview_image") is not None))
+                checkpoint_due = bool(preview_payload.get("checkpoint_due", preview_payload.get("checkpoint_volume") is not None))
+                if metrics_due:
+                    live_metrics.append(metrics)
+                    try:
+                        paths = _save_v3_live_metrics(
+                            folders,
+                            live_metrics,
+                            metrics,
+                            solver=effective_solver,
+                            max_iterations=max_v3_iterations,
+                        )
+                        log.write(
+                            "Saved V3 live metrics: "
+                            f"iteration {int(metrics.iteration)} -> {paths['metrics_csv']}"
+                        )
+                    except Exception as exc:
+                        log.write(f"Warning: failed to save V3 live metrics at iteration {int(metrics.iteration)}: {exc}")
+                if preview_due and preview_payload.get("preview_image") is not None:
+                    try:
+                        paths = _save_v3_live_preview(
+                            folders,
+                            metrics,
+                            preview_payload,
+                            solver=effective_solver,
+                            max_iterations=max_v3_iterations,
+                        )
+                        log.write(
+                            "Saved V3 live preview: "
+                            f"iteration {int(metrics.iteration)} -> {paths['preview_latest_png']}"
+                        )
+                    except Exception as exc:
+                        log.write(f"Warning: failed to save V3 live preview at iteration {int(metrics.iteration)}: {exc}")
+                if checkpoint_due and preview_payload.get("checkpoint_volume") is not None:
+                    try:
+                        paths = _save_v3_live_checkpoint(
+                            output,
+                            folders,
+                            np.asarray(preview_payload["checkpoint_volume"], dtype=np.float32),
+                            fdk_volume,
+                            metrics,
+                            solver=effective_solver,
+                            max_iterations=max_v3_iterations,
+                        )
+                        status = (
+                            f"V3 checkpoint saved after iteration {int(metrics.iteration)}/{max_v3_iterations}. "
+                            "Run still in progress."
+                        )
+                        output.write_report(folders, _report_lines(config, preprocessing.report_lines, report_geometry_lines, memory_lines, status))
+                        log.write(
+                            "Saved V3 checkpoint: "
+                            f"iteration {int(metrics.iteration)} -> {paths['checkpoint_latest_npy']}"
+                        )
+                    except Exception as exc:
+                        log.write(f"Warning: failed to save V3 checkpoint at iteration {int(metrics.iteration)}: {exc}")
                 if mbir_progress_callback is None:
                     return
-                preview_payload = volume if isinstance(volume, dict) else {}
                 mbir_progress_callback(
                     {
                         "metrics": metrics,
@@ -830,11 +1039,7 @@ def execute_pipeline(
                             preview_slice_counts_for_shape(tuple(params.volume_voxels)),
                         ),
                         "solver": effective_solver,
-                        "max_iterations": int(
-                            config.zsharded_admm.max_admm_iterations
-                            if config.zsharded_admm.max_admm_iterations is not None
-                            else config.mbir.max_admm_iterations
-                        ),
+                        "max_iterations": max_v3_iterations,
                     }
                 )
 

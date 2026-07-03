@@ -4,7 +4,7 @@ TomoAnchor V3 is a Zeiss Versa cone-beam CT reconstruction application with a de
 
 The root launchers are `mbir.py`, `tomoanchor_gpu_pdhg.py`, and `tomoanchor_gpu_v3.py`. The implementation lives under `tv_mbir_ct_recon/`.
 
-For setup instructions, CUDA/TIGRE requirements, packages, and `device_tigre` build steps, see [ENVIRONMENT_SETUP.md](ENVIRONMENT_SETUP.md) and [INSTALLATION.md](INSTALLATION.md).
+For setup instructions, CUDA/TIGRE requirements, packages, and `device_tigre` build steps, see [ENVIRONMENT_SETUP.md](ENVIRONMENT_SETUP.md) and [INSTALLATION.md](INSTALLATION.md). For Alliance Canada H100 jobs using strict V3 full GPU residency, see [ALLIANCE_H100_V3.md](ALLIANCE_H100_V3.md).
 
 ## What Is Included
 
@@ -49,6 +49,10 @@ Cluster example:
 
 ```powershell
 sbatch cluster_templates/alliance_h100_tomoanchor_v3.sbatch
+# Explicit H100 hybrid variant:
+sbatch cluster_templates/alliance_h100_v3_hybrid.sbatch
+# Strict full-residency H100 variant:
+sbatch cluster_templates/alliance_h100_v3_resident.sbatch
 ```
 
 ## Current GPU-Resident Solver Status

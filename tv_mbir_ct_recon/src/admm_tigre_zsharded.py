@@ -178,9 +178,15 @@ class ZShardedTigreADMMGMRESReconstructor:
             if self.progress_callback is not None:
                 metrics_due = _due(iteration, cfg.metrics_every)
                 preview_due = _due(iteration, cfg.preview_every)
-                if metrics_due or preview_due:
-                    preview = self._preview_payload(x) if preview_due else None
-                    self.progress_callback(metric, preview)
+                checkpoint_due = _due(iteration, cfg.checkpoint_every)
+                if metrics_due or preview_due or checkpoint_due:
+                    payload = self._preview_payload(x) if preview_due else {}
+                    payload["metrics_due"] = bool(metrics_due)
+                    payload["preview_due"] = bool(preview_due)
+                    payload["checkpoint_due"] = bool(checkpoint_due)
+                    if checkpoint_due:
+                        payload["checkpoint_volume"] = x.concat_to_numpy()
+                    self.progress_callback(metric, payload)
             if (
                 metric.primal_residual <= float(self.mbir_config.tolerance_primal)
                 and metric.dual_residual <= float(self.mbir_config.tolerance_dual)
@@ -221,6 +227,12 @@ class ZShardedTigreADMMGMRESReconstructor:
         )
         dual = cfg.rho * gradient_adjoint_sharded(*dual_input).norm()
         rel_dx = x.subtract(x_previous).norm() / max(x_previous.norm(), 1.0e-12)
+        timing = getattr(self.operator, "timing", None)
+        plan = getattr(self.operator, "hybrid_plan", None)
+        h2d_volume_gib = float(getattr(timing, "h2d_volume_gib", 0.0))
+        d2h_volume_gib = float(getattr(timing, "d2h_volume_gib", 0.0))
+        h2d_projection_gib = float(getattr(timing, "h2d_projection_gib", 0.0))
+        d2h_projection_gib = float(getattr(timing, "d2h_projection_gib", 0.0))
         return ADMMIterationMetrics(
             iteration=int(iteration),
             objective=float(data + tv),
@@ -240,6 +252,29 @@ class ZShardedTigreADMMGMRESReconstructor:
             shard_count=len(self.operator.volume_shards),
             gpu_count=max(1, len(self.operator.gpu_ids)),
             residency_mode=str(self.operator.residency_mode),
+            execution_strategy=str(getattr(plan, "execution_strategy", "")),
+            projection_residency=str(getattr(plan, "projection_residency", "")),
+            vector_cache_policy=str(getattr(plan, "vector_cache_policy", "")),
+            projection_batch_size=int(getattr(self.operator, "projection_batch_size", 0)),
+            projection_window_views=int(getattr(plan, "projection_window_views", 0) or 0),
+            shard_group_slices=int(getattr(plan, "shard_group_slices", 0) or 0),
+            shard_group_count=int(getattr(plan, "shard_group_count", 0) or 0),
+            full_current_vector_cached=bool(getattr(plan, "full_current_vector_cached", False)),
+            operator_forward_calls=int(getattr(timing, "forward_calls", 0)),
+            operator_backproject_calls=int(getattr(timing, "backproject_calls", 0)),
+            operator_forward_seconds=float(getattr(timing, "forward_seconds", 0.0)),
+            operator_backproject_seconds=float(getattr(timing, "backproject_seconds", 0.0)),
+            h2d_volume_gib=h2d_volume_gib,
+            d2h_volume_gib=d2h_volume_gib,
+            h2d_projection_gib=h2d_projection_gib,
+            d2h_projection_gib=d2h_projection_gib,
+            h2d_total_gib=h2d_volume_gib + h2d_projection_gib,
+            d2h_total_gib=d2h_volume_gib + d2h_projection_gib,
+            device_cache_hits=int(getattr(timing, "device_cache_hits", 0)),
+            device_cache_misses=int(getattr(timing, "device_cache_misses", 0)),
+            buffer_reuses=int(getattr(timing, "buffer_reuses", 0)),
+            buffer_allocations=int(getattr(timing, "buffer_allocations", 0)),
+            pool_trims=int(getattr(timing, "pool_trims", 0)),
         )
 
     def _preview_payload(self, x: ShardedVolume) -> dict[str, object]:

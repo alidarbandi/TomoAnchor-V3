@@ -404,6 +404,79 @@ def test_v3_preview_callback_follows_preview_interval_independent_of_metrics_int
     assert preview_iterations == [1, 2, 3]
 
 
+def test_v3_iteration_metrics_include_hybrid_residency_counters() -> None:
+    target = np.ones((4, 3, 2), dtype=np.float32)
+    shards = partition_volume_z(target.shape, 2)
+    operator = _IdentityShardedOperator(shards)
+    operator.gpu_ids = (0,)
+    operator.residency_mode = "device_tigre_hybrid"
+    operator.projection_batch_size = 8
+    operator.hybrid_plan = types.SimpleNamespace(
+        execution_strategy="hybrid_full_current_vector",
+        projection_residency="windowed_gpu",
+        vector_cache_policy="full_current_vector",
+        projection_window_views=16,
+        shard_group_slices=32,
+        shard_group_count=2,
+        full_current_vector_cached=True,
+    )
+    operator.timing = types.SimpleNamespace(
+        forward_calls=3,
+        backproject_calls=4,
+        forward_seconds=1.5,
+        backproject_seconds=2.25,
+        h2d_volume_gib=1.0,
+        d2h_volume_gib=0.5,
+        h2d_projection_gib=0.25,
+        d2h_projection_gib=0.125,
+        device_cache_hits=6,
+        device_cache_misses=2,
+        buffer_reuses=5,
+        buffer_allocations=1,
+        pool_trims=1,
+    )
+    cfg = ZShardedADMMConfig(
+        lambda_tv=0.0,
+        rho=1.0e-6,
+        max_admm_iterations=1,
+        gmres_restart=6,
+        gmres_max_iterations=12,
+        gmres_tolerance=1e-7,
+    )
+
+    solver = ZShardedTigreADMMGMRESReconstructor(
+        operator,
+        cfg,
+        mbir_config=MBIRConfig(tolerance_primal=-1.0, tolerance_dual=-1.0, tolerance_relative_change=-1.0),
+    )
+    metric = solver.reconstruct(target, x0=np.zeros_like(target)).metrics[-1]
+
+    assert metric.residency_mode == "device_tigre_hybrid"
+    assert metric.execution_strategy == "hybrid_full_current_vector"
+    assert metric.projection_residency == "windowed_gpu"
+    assert metric.vector_cache_policy == "full_current_vector"
+    assert metric.projection_batch_size == 8
+    assert metric.projection_window_views == 16
+    assert metric.shard_group_slices == 32
+    assert metric.shard_group_count == 2
+    assert metric.full_current_vector_cached is True
+    assert metric.operator_forward_calls == 3
+    assert metric.operator_backproject_calls == 4
+    assert metric.operator_forward_seconds == 1.5
+    assert metric.operator_backproject_seconds == 2.25
+    assert metric.h2d_volume_gib == 1.0
+    assert metric.d2h_volume_gib == 0.5
+    assert metric.h2d_projection_gib == 0.25
+    assert metric.d2h_projection_gib == 0.125
+    assert metric.h2d_total_gib == 1.25
+    assert metric.d2h_total_gib == 0.625
+    assert metric.device_cache_hits == 6
+    assert metric.device_cache_misses == 2
+    assert metric.buffer_reuses == 5
+    assert metric.buffer_allocations == 1
+    assert metric.pool_trims == 1
+
+
 def test_optional_tigre_zsharded_forward_backprojection_normal_parity() -> None:
     script = textwrap.dedent(
         """

@@ -1762,7 +1762,7 @@ Use the Memory Estimate button before Run MBIR to see the resident memory plan.
 
 <h2 id="convergence">Metrics and Convergence</h2>
 <h3 id="metric-graphs">MBIR Metrics Graphs</h3>
-<p>The Metrics tab shows core MBIR graphs plus optional solver-specific graphs when those values exist. Log-scaled plots are expected to trend downward or flatten.</p>
+<p>The Metrics tab shows core MBIR graphs plus optional solver-specific graphs when those values exist, including V3 GMRES and hybrid transfer/cache/timing diagnostics. Log-scaled plots are expected to trend downward or flatten.</p>
 <p>
 For <code>pdhg_gpu_resident</code>, CG is not used, so CG residual and ADMM residual curves are not the main diagnostics.
 Use Objective, Full-data residual, Data fidelity, TV penalty, Relative volume change, iteration time, and MBIR Preview.
@@ -1850,7 +1850,7 @@ zoom, and pan controls as the other image tabs.
 <tr>
 <td>MBIR</td>
 <td>Live iteration graphs and a metrics table from the current run or metrics/metrics.csv for standard full MBIR.</td>
-<td>Use this for standard MBIR objective, residual, TV, relative-change, and solver-specific plots such as ADMM residuals and CG behavior when available.</td>
+<td>Use this for standard MBIR objective, residual, TV, relative-change, and solver-specific plots such as ADMM residuals, CG behavior, V3 GMRES, and V3 hybrid device activity when available.</td>
 </tr>
 <tr>
 <td>MBIR-lite</td>

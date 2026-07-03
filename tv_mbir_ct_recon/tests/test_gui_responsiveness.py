@@ -142,7 +142,30 @@ def test_live_mbir_metric_rows_include_v3_solver_columns() -> None:
         projection_batches=3,
         shard_count=4,
         gpu_count=1,
-        residency_mode="staged_tigre",
+        residency_mode="device_tigre_hybrid",
+        execution_strategy="hybrid_full_current_vector",
+        projection_residency="windowed_gpu",
+        vector_cache_policy="full_current_vector",
+        projection_batch_size=16,
+        projection_window_views=32,
+        shard_group_slices=64,
+        shard_group_count=2,
+        full_current_vector_cached=True,
+        operator_forward_calls=11,
+        operator_backproject_calls=12,
+        operator_forward_seconds=1.25,
+        operator_backproject_seconds=2.5,
+        h2d_volume_gib=3.0,
+        d2h_volume_gib=4.0,
+        h2d_projection_gib=0.5,
+        d2h_projection_gib=0.25,
+        h2d_total_gib=3.5,
+        d2h_total_gib=4.25,
+        device_cache_hits=7,
+        device_cache_misses=2,
+        buffer_reuses=5,
+        buffer_allocations=3,
+        pool_trims=1,
     )
     row = _mbir_metric_row_from_object(metric)
     assert row["gmres_relative_residual"] == 2e-3
@@ -151,7 +174,30 @@ def test_live_mbir_metric_rows_include_v3_solver_columns() -> None:
     assert row["projection_batches"] == 3
     assert row["shard_count"] == 4
     assert row["gpu_count"] == 1
-    assert row["residency_mode"] == "staged_tigre"
+    assert row["residency_mode"] == "device_tigre_hybrid"
+    assert row["execution_strategy"] == "hybrid_full_current_vector"
+    assert row["projection_residency"] == "windowed_gpu"
+    assert row["vector_cache_policy"] == "full_current_vector"
+    assert row["projection_batch_size"] == 16
+    assert row["projection_window_views"] == 32
+    assert row["shard_group_slices"] == 64
+    assert row["shard_group_count"] == 2
+    assert row["full_current_vector_cached"] is True
+    assert row["operator_forward_calls"] == 11
+    assert row["operator_backproject_calls"] == 12
+    assert row["operator_forward_seconds"] == 1.25
+    assert row["operator_backproject_seconds"] == 2.5
+    assert row["h2d_volume_gib"] == 3.0
+    assert row["d2h_volume_gib"] == 4.0
+    assert row["h2d_projection_gib"] == 0.5
+    assert row["d2h_projection_gib"] == 0.25
+    assert row["h2d_total_gib"] == 3.5
+    assert row["d2h_total_gib"] == 4.25
+    assert row["device_cache_hits"] == 7
+    assert row["device_cache_misses"] == 2
+    assert row["buffer_reuses"] == 5
+    assert row["buffer_allocations"] == 3
+    assert row["pool_trims"] == 1
 
 
 def test_anchor_memory_estimate_uses_main_only_when_anchor_inputs_missing() -> None:
