@@ -39,6 +39,29 @@ class ADMMIterationMetrics:
     shard_count: int = 0
     gpu_count: int = 0
     residency_mode: str = ""
+    execution_strategy: str = ""
+    projection_residency: str = ""
+    vector_cache_policy: str = ""
+    projection_batch_size: int = 0
+    projection_window_views: int = 0
+    shard_group_slices: int = 0
+    shard_group_count: int = 0
+    full_current_vector_cached: bool = False
+    operator_forward_calls: int = 0
+    operator_backproject_calls: int = 0
+    operator_forward_seconds: float = 0.0
+    operator_backproject_seconds: float = 0.0
+    h2d_volume_gib: float = 0.0
+    d2h_volume_gib: float = 0.0
+    h2d_projection_gib: float = 0.0
+    d2h_projection_gib: float = 0.0
+    h2d_total_gib: float = 0.0
+    d2h_total_gib: float = 0.0
+    device_cache_hits: int = 0
+    device_cache_misses: int = 0
+    buffer_reuses: int = 0
+    buffer_allocations: int = 0
+    pool_trims: int = 0
 
 
 @dataclass

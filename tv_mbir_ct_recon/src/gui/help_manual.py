@@ -155,8 +155,10 @@ the new fast anchor-guided workflow, the warning dialogs, convergence graphs, tr
 <div class="note">
 Suggested starting point for most data: use flat correction, use dark correction if you have dark images, keep Negative log on,
 keep Clip transmission on, keep Set negative attenuation to zero on, validate metadata before changing geometry, run FDK first,
-then run MBIR with Solver set to pdhg_gpu_resident for the new resident GPU workflow. If you deliberately want the older
-TIGRE/ADMM workflow, select auto or admm and keep Memory mode set to auto.
+then run MBIR with Solver set to <code>pdhg_gpu_resident</code> for the default resident workflow. If you need exact TIGRE
+<code>Ax</code> plus matched <code>Atb</code> physics with explicit z-sharding, select <code>tigre_zsharded_admm_gmres</code>,
+keep the V3 controls on <code>auto</code> first, and read the V3 preflight report before starting. Use <code>auto</code> when you
+want the original memory-adaptive single-volume solver stack instead of the dedicated V3 path.
 For sparse or low-exposure scans with a separate high-exposure anchor set, use the Fast anchor-guided reconstruction panel:
 start with Run Fast, 5 MBIR-lite sweeps, lowres FDK factor 2, tune anchors 6, QC anchors 6, and keep QC anchors held out.
 </div>
@@ -169,6 +171,7 @@ start with Run Fast, 5 MBIR-lite sweeps, lowres FDK factor 2, tune anchors 6, QC
   <li><a href="#make-prior-guide">Make Prior guide</a></li>
   <li><a href="#tabs">Right-side tabs</a></li>
   <li><a href="#solvers">Solver selection guide</a></li>
+  <li><a href="#tigre-zsharded-admm-gmres">TIGRE z-sharded ADMM-GMRES workflow</a></li>
   <li><a href="#gpu-resident-pdhg">GPU-resident PDHG workflow</a></li>
   <li><a href="#memory">Memory mode guide</a></li>
   <li><a href="#warnings">Run warnings and how to respond</a></li>
@@ -664,7 +667,7 @@ stretched, doubled, or displaced reconstructions.
 <tr>
 <td>Solver</td>
 <td>Selects the MBIR algorithm. The GUI now defaults to <code>pdhg_gpu_resident</code>.</td>
-<td>The solver choice controls which settings are visible. GPU-resident PDHG hides legacy ADMM/CG and TIGRE memory controls because they are not used by that pathway.</td>
+<td>The solver choice controls which settings are visible. GPU-resident PDHG, TIGRE z-sharded ADMM-GMRES, and the original single-volume solvers each expose different memory and inner-solver controls.</td>
 </tr>
 <tr>
 <td>lambda TV</td>
@@ -674,27 +677,27 @@ stretched, doubled, or displaced reconstructions.
 <tr>
 <td>rho</td>
 <td>ADMM penalty parameter coupling the image gradient and TV shrinkage variables.</td>
-<td>ADMM only. Hidden for GPU-resident PDHG. Default 0.05. If ADMM residuals are unbalanced, adjust cautiously.</td>
+<td>Used by legacy ADMM and TIGRE z-sharded ADMM-GMRES. Hidden for GPU-resident PDHG. Default 0.05. If primal residual is much larger than dual, increase slightly; if dual dominates, decrease slightly.</td>
 </tr>
 <tr>
 <td>ADMM iterations</td>
 <td>Maximum outer iterations for ADMM and legacy low-memory solvers. The label changes to PDHG or Subset-TV iterations when those solvers are selected.</td>
-<td>Hidden for GPU-resident PDHG, which uses GPU PDHG iterations instead. Use 5-10 for tests, 20-50 for production starts, more only if metrics still improve.</td>
+<td>Hidden for GPU-resident PDHG, which uses GPU PDHG iterations instead. For TIGRE z-sharded ADMM-GMRES, 5-10 is a good trial range and 12-20 is a common production starting range; go higher only if objective, residual, and preview still improve.</td>
 </tr>
 <tr>
 <td>Inner CG iterations</td>
 <td>Maximum conjugate-gradient iterations inside each ADMM iteration.</td>
-<td>ADMM only. Hidden for GPU-resident PDHG, pdhg_low_memory, and streaming_subset_tv.</td>
+<td>Original single-volume ADMM only. Hidden for GPU-resident PDHG, TIGRE z-sharded ADMM-GMRES, pdhg_low_memory, and streaming_subset_tv.</td>
 </tr>
 <tr>
 <td>Primal tolerance</td>
 <td>ADMM stopping threshold for the gradient-splitting consistency residual.</td>
-<td>ADMM only. Hidden for GPU-resident PDHG. Default 1e-4. Lower is stricter and slower.</td>
+<td>Original single-volume ADMM GUI only. Hidden for GPU-resident PDHG and V3. Default 1e-4 in config. Lower is stricter and slower.</td>
 </tr>
 <tr>
 <td>Dual tolerance</td>
 <td>ADMM stopping threshold for dual residual.</td>
-<td>ADMM only. Hidden for GPU-resident PDHG. Default 1e-4. Use together with primal tolerance.</td>
+<td>Original single-volume ADMM GUI only. Hidden for GPU-resident PDHG and V3. Default 1e-4 in config. Use together with primal tolerance.</td>
 </tr>
 <tr>
 <td>Relative x-change tol.</td>
@@ -704,7 +707,7 @@ stretched, doubled, or displaced reconstructions.
 <tr>
 <td>CG tolerance</td>
 <td>Relative residual target for inner CG solves.</td>
-<td>ADMM only. Hidden for GPU-resident PDHG. Lower values solve each ADMM subproblem more accurately but take longer.</td>
+<td>Original single-volume ADMM only. Hidden for GPU-resident PDHG and V3. Lower values solve each ADMM subproblem more accurately but take longer.</td>
 </tr>
 <tr>
 <td>Positivity</td>
@@ -729,12 +732,17 @@ stretched, doubled, or displaced reconstructions.
 <tr>
 <td>Memory mode</td>
 <td>Chooses how TIGRE projection/backprojection operations are scheduled.</td>
-<td>Legacy TIGRE MBIR only. Hidden for GPU-resident PDHG, which always writes <code>memory_mode=auto</code> and uses GPU PDHG batch views instead.</td>
+<td>Original single-volume TIGRE solvers only. Hidden for GPU-resident PDHG, which always writes <code>memory_mode=auto</code> and uses GPU PDHG batch views instead. TIGRE z-sharded ADMM-GMRES uses the separate V3 residency controls instead.</td>
 </tr>
 <tr>
 <td>Projection batch size</td>
 <td>Number of projection views processed per TIGRE batch in projection_streaming and ordered_subsets modes.</td>
-<td>Legacy TIGRE MBIR only. Hidden for GPU-resident PDHG. Default 64. Use the largest value that fits GPU memory.</td>
+<td>Used by the original TIGRE solvers and by TIGRE z-sharded ADMM-GMRES. Hidden for GPU-resident PDHG. Default 64. In V3 this is the number of views per TIGRE call inside a projection window; on 24 GB GPUs, 16-64 is a practical starting range.</td>
+</tr>
+<tr>
+<td>V3 TIGRE controls</td>
+<td>When Solver is <code>tigre_zsharded_admm_gmres</code>, the GUI exposes z-shards, V3 residency, VRAM safety, projection residency, vector cache, GMRES settings, and V3 checkpoint/preview cadence.</td>
+<td>Use the dedicated TIGRE z-sharded ADMM-GMRES chapter below. Start with the auto defaults first, then tune only the few parameters that the preflight or metrics indicate are limiting.</td>
 </tr>
 <tr>
 <td>Ordered subsets</td>
@@ -799,7 +807,7 @@ stretched, doubled, or displaced reconstructions.
 <tr>
 <td>Use TIGRE GPU acceleration</td>
 <td>Enables TIGRE GPU projection/backprojection and FDK.</td>
-<td>Recommended on for FDK and legacy TIGRE MBIR. GPU-resident PDHG uses its selected resident projector backend for the solve, while FDK initialization may still use TIGRE.</td>
+<td>Recommended on for FDK and required for the TIGRE z-sharded ADMM-GMRES solver. GPU-resident PDHG uses its selected resident projector backend for the solve, while FDK initialization may still use TIGRE.</td>
 </tr>
 <tr>
 <td>GPU selection</td>
@@ -1317,8 +1325,8 @@ output/run_YYYYMMDD_HHMMSS/fast_recon/
 </tr>
 <tr>
 <td>Run MBIR</td>
-<td>Runs preprocessing, initialization, and TV-MBIR with the selected solver. Legacy TIGRE solvers also use the selected Memory mode.</td>
-<td>Use after FDK looks good. Read the memory preflight dialog carefully before continuing, especially for GPU-resident PDHG.</td>
+<td>Runs preprocessing, initialization, and TV-MBIR with the selected solver. The original single-volume TIGRE solvers use Memory mode, TIGRE z-sharded ADMM-GMRES uses the V3 residency planner, and GPU-resident PDHG uses the resident preflight.</td>
+<td>Use after FDK looks good. Read the memory preflight dialog carefully before continuing, especially for GPU-resident PDHG and TIGRE z-sharded ADMM-GMRES.</td>
 </tr>
 <tr>
 <td>Cancel</td>
@@ -1327,8 +1335,8 @@ output/run_YYYYMMDD_HHMMSS/fast_recon/
 </tr>
 <tr>
 <td>Estimate Memory</td>
-<td>Calculates a fresh memory overview for standard MBIR and MBIR-lite. For <code>pdhg_gpu_resident</code>, the standard MBIR section includes the resident PDHG memory plan.</td>
-<td>Use before Run MBIR, Run Fast, or Run MBIR-lite. Adjust GPU PDHG batch views, legacy projection batch size, MBIR-lite batch/subsets, volume size, or GPU selection, then press it again.</td>
+<td>Calculates a fresh memory overview for standard MBIR and MBIR-lite. For <code>pdhg_gpu_resident</code>, the standard MBIR section includes the resident PDHG memory plan. For <code>tigre_zsharded_admm_gmres</code>, it includes the V3 z-sharded memory and residency plan.</td>
+<td>Use before Run MBIR, Run Fast, or Run MBIR-lite. Adjust GPU PDHG batch views, V3 z-shards or residency settings, legacy projection batch size, MBIR-lite batch/subsets, volume size, or GPU selection, then press it again.</td>
 </tr>
 <tr>
 <td>Preload Existing Results</td>
@@ -1358,7 +1366,7 @@ output/run_YYYYMMDD_HHMMSS/fast_recon/
 <tr>
 <td>Progress / Log</td>
 <td>Live MBIR progress labels, a progress bar, and detailed text log.</td>
-<td>Watch current iteration, solver status, elapsed/ETA, objective, data residual, relative change, and detailed pipeline messages. CG progress appears only for ADMM.</td>
+<td>Watch current iteration, solver status, elapsed/ETA, objective, data residual, relative change, and detailed pipeline messages. Legacy ADMM reports CG progress; TIGRE z-sharded ADMM-GMRES reports GMRES progress.</td>
 </tr>
 <tr>
 <td>Device Monitor</td>
@@ -1373,7 +1381,7 @@ output/run_YYYYMMDD_HHMMSS/fast_recon/
 <tr>
 <td>Metrics</td>
 <td>MBIR convergence graphs or center-search metric graph.</td>
-<td>Use after automatic center search or during/after MBIR to evaluate convergence and performance.</td>
+<td>Use after automatic center search or during/after MBIR to evaluate convergence and performance. TIGRE z-sharded ADMM-GMRES adds GMRES plus transfer/cache/timing plots when those metrics are available.</td>
 </tr>
 <tr>
 <td>Preview</td>
@@ -1401,7 +1409,7 @@ output/run_YYYYMMDD_HHMMSS/fast_recon/
 <table>
 <tr><th>Field</th><th>Meaning</th></tr>
 <tr><td>Iteration</td><td>Current solver iteration and maximum iteration count.</td></tr>
-<tr><td>Solver</td><td>ADMM CG status, or PDHG/Subset-TV update description. For ADMM it reports inner CG residual.</td></tr>
+<tr><td>Solver</td><td>Legacy ADMM CG status, TIGRE z-sharded ADMM-GMRES inner GMRES status, or PDHG/Subset-TV update description.</td></tr>
 <tr><td>Time</td><td>Elapsed runtime and estimated time remaining when enough iteration data exists.</td></tr>
 <tr><td>Objective</td><td>Current MBIR objective: data fidelity plus TV penalty.</td></tr>
 <tr><td>Data residual</td><td>Square root of 2 times data fidelity, equivalent to ||Ax-b||.</td></tr>
@@ -1418,15 +1426,21 @@ output/run_YYYYMMDD_HHMMSS/fast_recon/
 <td>lambda TV, GPU PDHG iterations, batch views, TV dual dtype, step safety, power iterations, checkpoint/preview intervals, memory safety, GPU selection.</td>
 </tr>
 <tr>
+<td>tigre_zsharded_admm_gmres</td>
+<td>Runs TV-MBIR with ADMM outer iterations and GMRES x-updates over a globally coupled TIGRE z-sharded operator. It preserves TIGRE <code>Ax</code> plus matched <code>Atb</code> physics while splitting the volume across z-shards.</td>
+<td>Choose it when you want the dedicated V3 exact full-data TIGRE path, explicit z-sharding, or the V3 multi-GPU/hybrid workflow and you have enough host RAM for GMRES basis storage.</td>
+<td>lambda TV, rho, V3 ADMM iterations, z-shards, V3 residency, projection batch size, GMRES restart/max iter./tolerance, V3 checkpoint/preview cadence, GPU selection.</td>
+</tr>
+<tr>
 <td>auto</td>
 <td>Starts from ADMM/CG when memory is safe. If ADMM arrays exceed RAM budget or available RAM is too low, it selects pdhg_low_memory. If PDHG is still too large, it selects streaming_subset_tv.</td>
-<td>Legacy TIGRE solver selector. Use when you want the older TIGRE/ADMM or legacy low-memory solver stack.</td>
-<td>lambda TV, ADMM iterations, relative x-change tolerance, memory mode, projection batch size. The app reports the effective solver in warnings and logs.</td>
+<td>Original single-volume memory-adaptive solver selector. Use it when you want the app to choose among the original ADMM, low-memory PDHG, and streaming subset-TV solvers. It does not auto-select V3.</td>
+<td>lambda TV, ADMM iterations, relative x-change tolerance, memory mode, projection batch size, and PDHG dual dtype. The app reports the effective solver in warnings and logs.</td>
 </tr>
 <tr>
 <td>admm</td>
 <td>Solves TV-MBIR with ADMM outer iterations and CG inner solves. It uses full-volume x/d/u variables and can be memory heavy.</td>
-<td>Best for smaller or moderate data where RAM is sufficient and you want the most exact local solver behavior.</td>
+<td>Best for smaller or moderate data where RAM is sufficient and you want the original single-volume ADMM/CG behavior.</td>
 <td>lambda TV, rho, ADMM iterations, inner CG iterations, primal tolerance, dual tolerance, CG tolerance, memory mode.</td>
 </tr>
 <tr>
@@ -1452,13 +1466,353 @@ output/run_YYYYMMDD_HHMMSS/fast_recon/
 <h3 id="choosing-solver">How to Choose a Solver for Your Dataset</h3>
 <ol>
 <li>Run FDK first. If FDK is wrong, MBIR will refine the wrong geometry.</li>
-<li>For the new V2 pathway, start with Solver pdhg_gpu_resident and GPU PDHG batch views auto. Read the memory preflight dialog.</li>
-<li>If the resident projector or CuPy/CUDA is unavailable, use auto or admm to run the legacy TIGRE solver stack.</li>
-<li>If legacy ADMM fits comfortably, ADMM remains usable and safe for smaller or moderate datasets.</li>
-<li>If legacy ADMM is too large, use auto or pdhg_low_memory. Keep PDHG dual dtype at float16 for large volumes.</li>
-<li>If legacy PDHG is still too large or available RAM is low, use streaming_subset_tv and reduce projection batch size.</li>
+<li>For the default resident pathway, start with Solver <code>pdhg_gpu_resident</code> and GPU PDHG batch views <code>auto</code>. Read the resident preflight dialog.</li>
+<li>Choose <code>tigre_zsharded_admm_gmres</code> when you want the explicit V3 TIGRE path: exact full-data TIGRE physics, z-sharding, and the dedicated hybrid or multi-GPU workflow. Keep the V3 residency controls on <code>auto</code> first.</li>
+<li><code>auto</code> does not select V3. Pick <code>tigre_zsharded_admm_gmres</code> explicitly when you want the z-sharded solver.</li>
+<li>If the resident projector or CuPy/CUDA is unavailable, use <code>auto</code> or <code>admm</code> for the original solver stack, or use V3 only if TIGRE and the required bridge or fallback mode are available.</li>
+<li>If the original ADMM fits comfortably, <code>admm</code> remains usable and safe for smaller or moderate datasets.</li>
+<li>If the original ADMM is too large, use <code>auto</code> or <code>pdhg_low_memory</code>. Keep PDHG dual dtype at <code>float16</code> for large volumes.</li>
+<li>If the original PDHG is still too large or available RAM is low, use <code>streaming_subset_tv</code> and reduce projection batch size.</li>
 <li>For quick parameter tuning, use MBIR extra binning or Use every Nth projection before committing to full resolution.</li>
 </ol>
+
+<h2 id="tigre-zsharded-admm-gmres">TIGRE Z-Sharded ADMM-GMRES Workflow</h2>
+<p>
+<code>tigre_zsharded_admm_gmres</code> is the dedicated V3 TIGRE solver. It keeps TomoAnchor preprocessing, geometry construction,
+drift correction, FDK initialization, previews, outputs, and metrics, but replaces the original single-volume MBIR operator with a
+globally coupled z-sharded TIGRE operator. The goal is to preserve TIGRE <code>Ax</code> plus matched <code>Atb</code> physics for
+large volumes while spreading the volume state across z-shards, one or more GPUs, and host memory.
+</p>
+<p>
+V3 does <em>not</em> reconstruct each slab independently. For every normal or data-gradient call it forward-projects each z-shard,
+sums those shard projections into one global projection-space residual, then backprojects that shared residual into every shard.
+The z-shards are therefore coupled through the full projection data at every iteration.
+</p>
+<p>
+The outer loop is ADMM. The x-update inside each ADMM iteration is solved with GMRES instead of CG because TIGRE <code>Ax</code>
+and matched <code>Atb</code> may not be numerically adjoint enough for a standard CG-based update. V3 still reports the familiar
+objective, data residual, primal residual, dual residual, and relative-change curves, plus GMRES and hybrid residency diagnostics.
+</p>
+<pre>
+x volume -> split into z-shards
+        |
+        v
+forward project each shard with TIGRE Ax
+        |
+        v
+sum shard projections into one global residual
+        |
+        v
+backproject shared residual into each shard with matched Atb
+        |
+        v
+ADMM outer step + GMRES x-update + TV shrinkage + dual update
+</pre>
+<div class="note">
+Use V3 when you want an exact full-data TIGRE-based solver, explicit z-sharding, and the dedicated hybrid or multi-GPU workflow.
+Keep <code>V3 residency</code>, <code>V3 projection residency</code>, and <code>V3 vector cache</code> on <code>auto</code> for the
+first run. On most workstation-class GPUs the planner prefers <code>device_tigre_hybrid</code>, not full resident solver state.
+</div>
+<div class="warn">
+V3 often shifts the bottleneck from pure VRAM capacity to host RAM, GMRES basis storage, and host-to-device transfers. If the
+preflight warns that host ADMM-GMRES state is large, lower <code>V3 GMRES restart</code>, shorten trial iteration counts, reduce the
+volume grid or ROI, or use the default GPU-resident PDHG path instead of forcing V3 onto hardware that is RAM-limited.
+</div>
+
+<h3 id="tigre-zsharded-parameters">TIGRE Z-Sharded ADMM-GMRES Parameters</h3>
+<table>
+<tr><th>Parameter</th><th>What it controls</th><th>Range or valid values</th><th>Suggested starting value</th></tr>
+<tr>
+<td>Solver</td>
+<td>Selects the dedicated V3 TIGRE z-sharded ADMM-GMRES path.</td>
+<td><code>tigre_zsharded_admm_gmres</code>, <code>pdhg_gpu_resident</code>, <code>auto</code>, <code>admm</code>, <code>pdhg_low_memory</code>, <code>streaming_subset_tv</code>.</td>
+<td>Choose <code>tigre_zsharded_admm_gmres</code> when you explicitly want the V3 solver. <code>auto</code> does not choose V3 for you.</td>
+</tr>
+<tr>
+<td>lambda TV</td>
+<td>TV regularization strength. Higher values suppress noise and streaks more aggressively but also smooth fine structure.</td>
+<td>Positive float. Practical first sweep: about <code>1e-5</code> to <code>2e-3</code>, depending on voxel size and noise level.</td>
+<td>Start at 0.001 for a generic first pass. If edges oversmooth, try 5e-4, 2e-4, or 1e-4. If the result is still noisy or streaky, try 0.002.</td>
+</tr>
+<tr>
+<td>rho</td>
+<td>ADMM penalty parameter linking the image gradient to the TV shrinkage variable.</td>
+<td>Positive float.</td>
+<td>Start at 0.05. If primal residual stays much larger than dual, try 0.07 to 0.1. If dual dominates or GMRES fights the TV penalty, try 0.02 to 0.04.</td>
+</tr>
+<tr>
+<td>V3 ADMM iterations</td>
+<td>Maximum number of outer ADMM iterations for the V3 solve.</td>
+<td>1 to 100000 in the GUI.</td>
+<td>Use 5 to 10 for a tuning run, 12 to 20 for a first serious production run, and go higher only when objective, residuals, and preview still improve.</td>
+</tr>
+<tr>
+<td>Relative x-change tol.</td>
+<td>Early stopping threshold based on relative change in the volume between iterations.</td>
+<td>1e-12 to 1.0 in the GUI.</td>
+<td>1e-5 is a good general starting value. Use 1e-4 for quick tests; use lower values only when you intentionally want a stricter stop rule.</td>
+</tr>
+<tr>
+<td>Positivity</td>
+<td>Clamps attenuation values to nonnegative after the x-update.</td>
+<td>On or off.</td>
+<td>On for normal absorption CT.</td>
+</tr>
+<tr>
+<td>TV epsilon</td>
+<td>Small smoothing term inside the isotropic TV norm.</td>
+<td>Very small positive float.</td>
+<td>1e-8. Change only for numerical experiments.</td>
+</tr>
+<tr>
+<td>Projection batch size</td>
+<td>Number of views processed per TIGRE call inside a projection window.</td>
+<td>Positive integer.</td>
+<td>On 24 GB GPUs, 16 to 64 is a conservative starting range. Increase only when VRAM headroom is clearly available and the preflight remains safe.</td>
+</tr>
+<tr>
+<td>V3 z-shards</td>
+<td>How many z-direction volume shards V3 splits the volume into.</td>
+<td><code>auto</code>, 1, 2, 4, 8 in the GUI.</td>
+<td><code>auto</code> first. On two GPUs, <code>auto</code> or 2 is a sensible first setting. Increase only when you need a smaller active shard working set and accept more overhead.</td>
+</tr>
+<tr>
+<td>V3 residency</td>
+<td>Which V3 residency family the planner should target: staged, streamed, hybrid, or full resident.</td>
+<td><code>auto</code>, <code>staged_tigre</code>, <code>device_tigre</code>, <code>device_tigre_hybrid</code>, <code>device_tigre_streamed</code>, <code>device_tigre_resident</code>.</td>
+<td><code>auto</code> first. Use <code>device_tigre_hybrid</code> only when you deliberately want the production hybrid path. Do not force <code>device_tigre_resident</code> unless the preflight proves it fits safely.</td>
+</tr>
+<tr>
+<td>Require strict GPU residency</td>
+<td>Rejects staged fallback when the native bridge is unavailable or unsafe.</td>
+<td>On or off.</td>
+<td>Leave off on a workstation if you want staged fallback to remain available. Turn it on only when you explicitly require the native V3 bridge behavior and prefer a hard failure over a staged fallback.</td>
+</tr>
+<tr>
+<td>V3 VRAM safety</td>
+<td>Fraction of currently free VRAM that the V3 planner is allowed to budget.</td>
+<td>0.01 to 1.0 in the GUI.</td>
+<td>0.80 is the default. Use about 0.75 on shared GPUs or fragmented desktops. Raise only on a dedicated GPU with well-understood headroom.</td>
+</tr>
+<tr>
+<td>V3 min free VRAM GB</td>
+<td>Minimum free VRAM reserve that the V3 planner insists on keeping per selected GPU.</td>
+<td>0.0 and above in the GUI.</td>
+<td>2.0 GB on a normal workstation. Use 3 to 4 GB when the GPU is shared or when long runs need extra safety.</td>
+</tr>
+<tr>
+<td>V3 projection residency</td>
+<td>Where measured projections and projection-space residuals live during V3 operator calls.</td>
+<td><code>auto</code>, <code>full_stack_gpu</code>, <code>windowed_gpu</code>, <code>host_pinned</code>.</td>
+<td><code>auto</code> first. Use <code>full_stack_gpu</code> only when the preflight says the full stack fits safely. Use <code>windowed_gpu</code> when full-stack projection residency does not fit. Reserve <code>host_pinned</code> for constrained or experimental cases.</td>
+</tr>
+<tr>
+<td>V3 vector cache</td>
+<td>Which hybrid volume-cache strategy V3 should prefer.</td>
+<td><code>auto</code>, <code>off</code>, <code>full_current_vector</code>, <code>shard_group</code>, <code>lru</code>.</td>
+<td><code>auto</code> first. <code>full_current_vector</code> is the preferred fast hybrid mode when it fits. <code>shard_group</code> is the tighter-memory fallback. Use <code>off</code> only when you intentionally want the streamed-style lowest-cache behavior.</td>
+</tr>
+<tr>
+<td>V3 projection window</td>
+<td>How many views are kept together in one V3 projection window when the planner cannot or should not keep the full stack on GPU.</td>
+<td><code>auto</code> or a positive integer.</td>
+<td><code>auto</code>. Override it only after the preflight shows that windowing is the limiting factor and you have a clear reason to force a smaller window.</td>
+</tr>
+<tr>
+<td>V3 shard group slices</td>
+<td>Advanced override for how many z slices are active in one hybrid shard-group cache block.</td>
+<td><code>auto</code> or a positive integer.</td>
+<td><code>auto</code>. Lower it only when the preflight or V3 cache metrics show that the automatic shard-group working set is still too large.</td>
+</tr>
+<tr>
+<td>Require full V3 solver residency</td>
+<td>Forbids hybrid or streamed fallback and insists that the complete V3 solver state fit on GPU.</td>
+<td>On or off.</td>
+<td>Leave off. Turn it on only when you are validating a fully resident V3 configuration and you are willing to let the run block if it does not fit.</td>
+</tr>
+<tr>
+<td>V3 GMRES restart</td>
+<td>Size of the GMRES Krylov basis before restart. Larger values can reduce stagnation but increase host RAM.</td>
+<td>1 to 1000 in the GUI.</td>
+<td>Use 6 to 12 on 24 GB workstation GPUs. Lower it if host RAM is the main limiter. Increase it if GMRES residuals stagnate and host RAM is still comfortable.</td>
+</tr>
+<tr>
+<td>V3 GMRES max iter.</td>
+<td>Maximum GMRES inner iterations allowed inside one ADMM x-update.</td>
+<td>1 to 10000 in the GUI.</td>
+<td>12 to 20 is a practical first range for tuning; 20 to 30 is reasonable for stricter runs. Raise it only if GMRES repeatedly hits the ceiling while residual remains high.</td>
+</tr>
+<tr>
+<td>V3 GMRES tolerance</td>
+<td>Relative residual target for the GMRES x-update.</td>
+<td>1e-12 to 1.0 in the GUI.</td>
+<td>Use 1e-4 for strict runs. For quick exploratory tuning, 1e-3 to 5e-3 is often enough because the outer ADMM loop is still far from finished.</td>
+</tr>
+<tr>
+<td>V3 checkpoint every</td>
+<td>How often the current V3 volume is saved as a checkpoint.</td>
+<td>1 to 100000 in the GUI.</td>
+<td>Use 1 to 3 when a run is risky or you are debugging. Use 3 to 5 or higher to reduce overhead on stable production runs.</td>
+</tr>
+<tr>
+<td>V3 preview every</td>
+<td>How often the requested MBIR preview slice is refreshed during the V3 run.</td>
+<td>1 to 100000 in the GUI.</td>
+<td>Use 1 to 3 while tuning. Use 5 to 10 to reduce GUI overhead on long runs.</td>
+</tr>
+<tr>
+<td>GPU selection</td>
+<td>Selects which CUDA device IDs V3 can use.</td>
+<td><code>auto</code>, <code>all</code>, <code>single</code>, or comma-separated IDs such as <code>0,1</code>.</td>
+<td><code>auto</code> for one GPU. Use <code>0,1</code> or <code>all</code> only when you intentionally want multi-GPU V3 and the selected devices are truly available.</td>
+</tr>
+<tr>
+<td>Use TIGRE GPU acceleration</td>
+<td>Enables TIGRE GPU forward/backprojection and FDK support.</td>
+<td>On or off.</td>
+<td>On. V3 is a TIGRE-based solver and this should remain enabled for normal operation.</td>
+</tr>
+</table>
+
+<h3 id="tigre-zsharded-metrics">TIGRE Z-Sharded ADMM-GMRES Metrics and Graphs</h3>
+<p>
+V3 writes the standard <code>metrics/metrics.csv</code> file plus V3-specific counters and diagnostics such as
+<code>v3_memory_plan.json</code>, <code>v3_operator_report.txt</code>, and the extra V3 metric plots. Core convergence plots should
+trend downward or flatten. The transfer, operator-timing, cache, and buffer-pool plots are cumulative counters, so they normally
+rise; judge their slope per iteration instead of expecting them to decrease.
+</p>
+<table>
+<tr><th>Graph or metric</th><th>What it means</th><th>What healthy behavior looks like</th><th>What to change if it looks bad</th></tr>
+<tr>
+<td>Objective</td>
+<td>Total MBIR objective: data fidelity plus the TV penalty term.</td>
+<td>It should usually decrease quickly at first, then flatten into a slower tail.</td>
+<td>If it rises strongly or oscillates, first re-check geometry and center. Then check lambda TV, rho, and whether the GMRES solve is too loose.</td>
+</tr>
+<tr>
+<td>Full-data residual ||Ax-b||</td>
+<td>Mismatch between the forward projection of the current volume and the measured attenuation data.</td>
+<td>It should decrease or flatten. A slow tail is normal near the end of a stable run.</td>
+<td>If it stays high or rises, check geometry, angle sign, center, preprocessing, and lambda TV before blaming the solver.</td>
+</tr>
+<tr>
+<td>Data term</td>
+<td>Half the squared full-data residual.</td>
+<td>Should broadly follow the same trend as the full-data residual.</td>
+<td>If it improves while the image looks over-smoothed, lower lambda TV. If it barely improves, re-check geometry or solver settings.</td>
+</tr>
+<tr>
+<td>TV term</td>
+<td><code>lambda_tv * TV(x)</code>.</td>
+<td>It may go up or down; the key is whether the final balance with the data term gives a physically useful image.</td>
+<td>If it dominates and the image looks too smooth, lower lambda TV. If it is tiny and the image is noisy, raise lambda TV modestly.</td>
+</tr>
+<tr>
+<td>Relative change</td>
+<td>Relative change in the volume between successive ADMM iterations.</td>
+<td>It should fall and eventually stay small. A long shallow tail is common in V3.</td>
+<td>If the image already looks stable and this is low, stop sooner next time. If it stays high, you likely need more ADMM iterations or a corrected geometry.</td>
+</tr>
+<tr>
+<td>Primal residual</td>
+<td>ADMM consistency between the gradient of the current image and the TV shrinkage variable.</td>
+<td>It should trend downward toward the primal tolerance.</td>
+<td>If primal remains much larger than dual, increase rho slightly or allow more ADMM iterations.</td>
+</tr>
+<tr>
+<td>Dual residual</td>
+<td>ADMM dual-variable change scaled by rho.</td>
+<td>It should trend downward toward the dual tolerance.</td>
+<td>If dual remains much larger than primal, decrease rho slightly or check whether lambda TV is too strong.</td>
+</tr>
+<tr>
+<td>GMRES residual</td>
+<td>Relative residual of the inner GMRES x-update.</td>
+<td>It should fall inside each x-update and usually become easier or more stable as ADMM progresses.</td>
+<td>If it stalls high, increase GMRES restart or max iterations, inspect the adjointness report, and consider lowering rho if the TV penalty is dominating the linear solve.</td>
+</tr>
+<tr>
+<td>GMRES iterations</td>
+<td>How many GMRES iterations were used in the current ADMM step.</td>
+<td>Low counts are fine when residual is already low. Hitting the ceiling every time is a sign that the inner solve is being clipped.</td>
+<td>If this keeps hitting the limit and GMRES residual stays high, raise GMRES max iter. or restart. If residual is already low, no change is needed.</td>
+</tr>
+<tr>
+<td>Elapsed seconds</td>
+<td>Cumulative wall-clock runtime of the solve.</td>
+<td>Use it together with objective improvement to judge diminishing returns.</td>
+<td>If runtime keeps growing while the image barely changes, shorten ADMM iteration count or relax preview/checkpoint cadence.</td>
+</tr>
+<tr>
+<td>TIGRE operator seconds</td>
+<td>Cumulative forward and backprojection kernel time inside the V3 operator.</td>
+<td>It should increase roughly steadily. Compare the slope between runs, not the absolute direction.</td>
+<td>If wall time is much larger than operator time, the run is transfer- or host-overhead-bound rather than pure projector-compute-bound.</td>
+</tr>
+<tr>
+<td>Device transfer GiB</td>
+<td>Cumulative host-to-device and device-to-host traffic, including projection traffic.</td>
+<td>This always rises. Lower slope per iteration is better.</td>
+<td>If the slope is very high, keep V3 residency and vector cache on auto, avoid forcing streamed behavior, consider more z-shards, or use a resident path only if the planner proves it fits.</td>
+</tr>
+<tr>
+<td>Device shard cache</td>
+<td>Cumulative cache hits and misses for the hybrid shard cache.</td>
+<td>Hits growing relative to misses means cached shard reuse is helping.</td>
+<td>If misses dominate badly, stay with auto or full-current-vector caching, or revisit shard count and VRAM headroom.</td>
+</tr>
+<tr>
+<td>Device buffer pool</td>
+<td>Cumulative device buffer reuses, allocations, and pool trims.</td>
+<td>More reuses is better. Allocations and trims are expected, but extreme churn indicates little reusable headroom.</td>
+<td>If trims and allocations dominate, reduce preview/checkpoint frequency first. Advanced users can compare against the YAML-only V3 buffer-pool knobs, but leave them at defaults unless profiling proves a benefit.</td>
+</tr>
+</table>
+
+<h3 id="tigre-zsharded-tutorial">TIGRE Z-Sharded ADMM-GMRES Tutorial</h3>
+<ol>
+<li>Run FDK first and confirm orientation, center, geometry, and preprocessing look physically correct. V3 refines a reconstruction; it should not be your first geometry debugger.</li>
+<li>Select Solver <code>tigre_zsharded_admm_gmres</code>. Remember that <code>auto</code> does not switch into V3 by itself.</li>
+<li>Keep Use TIGRE GPU acceleration on and choose the GPUs you actually want V3 to use. On a dedicated two-GPU workstation, <code>0,1</code> or <code>all</code> is appropriate.</li>
+<li>For a first V3 trial, keep <code>V3 z-shards</code>, <code>V3 residency</code>, <code>V3 projection residency</code>, and <code>V3 vector cache</code> on <code>auto</code>. Leave strict and full-residency checkboxes off unless you explicitly require those guarantees.</li>
+<li>Use a conservative first tuning set: lambda TV around 0.001, rho 0.05, V3 ADMM iterations 5 to 10, GMRES restart 8 to 12, GMRES max iter. 12 to 20, and GMRES tolerance 1e-3 to 1e-4 depending on whether the run is exploratory or strict.</li>
+<li>Set Projection batch size conservatively. On 24 GB GPUs, 16 to 64 is a safer first range than forcing very large batches.</li>
+<li>Click Estimate Memory and read the V3 preflight. Accept <code>device_tigre_hybrid</code> or <code>device_tigre_resident</code> if the planner chooses them. Do not force resident mode when the preflight says it does not fit.</li>
+<li>If the preflight warns that host ADMM-GMRES state is large, lower GMRES restart before touching exotic residency overrides. If the run is still too large, reduce the reconstruction grid or ROI.</li>
+<li>Run a short MBIR test. Watch Objective, Data residual, Relative change, Primal residual, Dual residual, GMRES residual, and the MBIR Preview slice. V3 often improves quickly at first and then enters a long diminishing-return tail.</li>
+<li>If GMRES residual stalls high, increase GMRES restart or max iter. If primal and dual residuals are strongly unbalanced, tune rho. If the image is too smooth, lower lambda TV before simply adding more iterations.</li>
+<li>If V3 transfer or cache plots show heavy staging overhead, keep the residency settings on auto, avoid forcing streamed behavior, and compare different shard counts or projection batch sizes instead of assuming more iterations will help.</li>
+<li>For a production run, increase ADMM iterations only while objective, residual, and preview still improve. Use V3 checkpoint every 3 to 5 and preview every 5 to 10 when you want less overhead than per-iteration saves.</li>
+<li>After the run, inspect <code>metrics/metrics.csv</code>, <code>metrics/live_status.json</code>, <code>v3_memory_plan.json</code>, <code>v3_operator_report.txt</code>, and the saved plots to decide whether the run was convergence-limited, RAM-limited, or transfer-limited.</li>
+</ol>
+
+<h3 id="tigre-zsharded-faq">TIGRE Z-Sharded ADMM-GMRES FAQ</h3>
+<h4>When should I use V3 instead of GPU-resident PDHG?</h4>
+<p>Use V3 when exact TIGRE <code>Ax</code> plus matched <code>Atb</code> physics, explicit z-sharding, or the dedicated multi-GPU hybrid path matters more than keeping the whole solve resident on GPU. For most routine runs, <code>pdhg_gpu_resident</code> remains the default starting point.</p>
+
+<h4>Does auto ever choose V3 for me?</h4>
+<p>No. <code>auto</code> only switches among the original single-volume ADMM, low-memory PDHG, and streaming subset-TV solvers. Choose <code>tigre_zsharded_admm_gmres</code> explicitly when you want V3.</p>
+
+<h4>Why does V3 use GMRES instead of CG?</h4>
+<p>Because TIGRE <code>Ax</code> and matched <code>Atb</code> may not be numerically adjoint enough for the standard CG-style update used by the original single-volume ADMM solver. GMRES is more appropriate for that unmatched linear pair.</p>
+
+<h4>Why did the planner choose device_tigre_hybrid instead of device_tigre_resident?</h4>
+<p>That is the normal outcome on many workstation GPUs. Full resident V3 solver state includes the GMRES basis and can be much larger than the transient projector working set. Hybrid mode keeps solver vectors host-canonical while caching the currently active TIGRE data on GPU.</p>
+
+<h4>What should I change first if host RAM pressure is high?</h4>
+<p>Lower <code>V3 GMRES restart</code> first, run fewer trial ADMM iterations, and reduce the reconstruction grid or ROI if needed. Host GMRES basis storage is often the main RAM cost in V3.</p>
+
+<h4>What should I change first if GMRES stagnates?</h4>
+<p>Increase <code>V3 GMRES restart</code> or <code>V3 GMRES max iter.</code>, inspect geometry and the V3 adjointness report, and consider lowering <code>rho</code> if the TV penalty seems to dominate the x-update.</p>
+
+<h4>Why do the transfer, cache, and buffer plots go up instead of down?</h4>
+<p>Those are cumulative counters, not convergence residuals. They are supposed to increase. Compare the slope per iteration or compare one run against another; do not interpret them like the objective plot.</p>
+
+<h4>Should I force device_tigre_resident?</h4>
+<p>Usually no. Let the planner choose <code>auto</code> or accept <code>device_tigre_hybrid</code>. Force full resident mode only when the preflight proves that the complete solver state fits safely and you specifically need that guarantee.</p>
+
+<h4>Why are the z-shards not independent slabs?</h4>
+<p>Because every view sees all z-shards at once in cone-beam geometry. V3 therefore sums the shard forward projections into one global projection-space residual and sends that shared residual back into every shard. Independent slab solves would change the reconstruction physics.</p>
 
 <h2 id="gpu-resident-pdhg">GPU-Resident PDHG Workflow</h2>
 <p>
@@ -1637,6 +1991,9 @@ If GPU utilization is low and VRAM has headroom, increase it. Batch size 1 is sa
 For <code>pdhg_gpu_resident</code>, the legacy Memory mode menu is hidden and left at <code>auto</code> in the saved config.
 Resident memory is estimated from GPU PDHG batch views, TV dual dtype, volume size, projection shape, selected GPUs, and GPU PDHG memory safety.
 Use the Memory Estimate button before Run MBIR to see the resident memory plan.
+For <code>tigre_zsharded_admm_gmres</code>, the legacy Memory mode menu is also not the controlling knob. Use <code>V3 residency</code>,
+<code>V3 projection residency</code>, <code>V3 vector cache</code>, <code>V3 z-shards</code>, and <code>Projection batch size</code>
+instead, and read the V3 preflight before running.
 </div>
 
 <h2 id="warnings">Run Warnings and How to Respond</h2>
@@ -1659,9 +2016,34 @@ Use the Memory Estimate button before Run MBIR to see the resident memory plan.
 <td>Review per-GPU resident requirement, batch views, TV dual dtype, and memory safety budget. Continue if the estimate is within limits.</td>
 </tr>
 <tr>
+<td>TIGRE z-sharded ADMM-GMRES preflight</td>
+<td>The selected solver is <code>tigre_zsharded_admm_gmres</code>, so the dialog shows the V3 z-sharded memory and residency plan instead of the legacy single-volume estimate.</td>
+<td>Review the chosen residency mode, host solver-state estimate, per-GPU working-set estimate, projection residency, vector cache policy, and the planner recommendations before continuing.</td>
+</tr>
+<tr>
 <td>Resident PDHG estimate is within the configured memory limits</td>
 <td>The memory planner did not find a critical VRAM problem, but Run MBIR still asks for confirmation.</td>
 <td>Continue if the selected GPU is dedicated enough for the run. If other GPU apps are active, cancel and free VRAM first.</td>
+</tr>
+<tr>
+<td>Estimated host V3 ADMM-GMRES state is large</td>
+<td>GMRES basis storage and other V3 state will consume a large amount of system RAM even if VRAM looks acceptable.</td>
+<td>Lower <code>V3 GMRES restart</code> first, shorten trial iteration counts, reduce the volume grid or ROI, or switch to GPU-resident PDHG if host RAM is the real limiter.</td>
+</tr>
+<tr>
+<td>V3 strict GPU residency was requested, but the native device_tigre bridge is unavailable</td>
+<td>The run was told not to fall back to staged TIGRE, but the native V3 bridge required for hybrid or resident mode is not available.</td>
+<td>Build or install the native bridge, or clear <code>Require strict GPU residency</code> so staged fallback is allowed.</td>
+</tr>
+<tr>
+<td>Requested device_tigre_resident does not fit safely</td>
+<td>The planner estimates that full V3 solver residency exceeds usable per-GPU VRAM.</td>
+<td>Do not force resident mode. Use <code>auto</code> or <code>device_tigre_hybrid</code>, increase z-shards only if the preflight suggests it helps, or move to GPUs with more VRAM.</td>
+</tr>
+<tr>
+<td>Hybrid residency does not fit safely; falling back to streamed native mode</td>
+<td>The preferred hybrid cache strategy could not fit within the configured V3 safety limits.</td>
+<td>Leave residency on <code>auto</code>, consider more z-shards, smaller projection batches, or larger GPUs, and treat <code>device_tigre_streamed</code> as a lowest-VRAM fallback rather than the preferred production mode.</td>
 </tr>
 <tr>
 <td>Estimated GPU-resident PDHG arrays exceed this GPU's total VRAM</td>
@@ -1681,12 +2063,12 @@ Use the Memory Estimate button before Run MBIR to see the resident memory plan.
 <tr>
 <td>Large MBIR memory request</td>
 <td>The requested run is risky but not automatically blocked.</td>
-<td>Read the estimates. For resident PDHG, first reduce GPU PDHG batch views or volume size. For legacy TIGRE solvers, first fixes are Solver auto, projection_streaming, smaller batch, fewer voxels, crop, debug binning, projection stride, or existing_fdk.</td>
+<td>Read the estimates. For resident PDHG, first reduce GPU PDHG batch views or volume size. For TIGRE z-sharded ADMM-GMRES, first reduce GMRES restart, V3 ADMM test iterations, volume size, or z-shard working-set pressure. For the original single-volume TIGRE solvers, first fixes are Solver auto, projection_streaming, smaller batch, fewer voxels, crop, debug binning, projection stride, or existing_fdk.</td>
 </tr>
 <tr>
 <td>MBIR memory request cannot run safely</td>
 <td>A critical memory estimate says the run is likely to exceed safe RAM/GPU limits.</td>
-<td>The run is blocked. For resident PDHG, reduce volume size, lower GPU PDHG batch views, or use a larger GPU. For legacy solvers, reduce volume/projection count, use streaming_subset_tv, close memory-heavy applications, or use a larger machine.</td>
+<td>The run is blocked. For resident PDHG, reduce volume size, lower GPU PDHG batch views, or use a larger GPU. For TIGRE z-sharded ADMM-GMRES, reduce GMRES restart, reduce the reconstruction grid or ROI, use fewer GPUs only if a busy device is the problem, or accept hybrid instead of forced resident mode. For the original single-volume solvers, reduce volume/projection count, use streaming_subset_tv, close memory-heavy applications, or use a larger machine.</td>
 </tr>
 <tr>
 <td>Auto solver will use low-memory PDHG</td>
@@ -1762,11 +2144,16 @@ Use the Memory Estimate button before Run MBIR to see the resident memory plan.
 
 <h2 id="convergence">Metrics and Convergence</h2>
 <h3 id="metric-graphs">MBIR Metrics Graphs</h3>
-<p>The Metrics tab shows core MBIR graphs plus optional solver-specific graphs when those values exist. Log-scaled plots are expected to trend downward or flatten.</p>
+<p>The Metrics tab shows core MBIR graphs plus optional solver-specific graphs when those values exist, including V3 GMRES and hybrid transfer/cache/timing diagnostics. Log-scaled plots are expected to trend downward or flatten.</p>
 <p>
 For <code>pdhg_gpu_resident</code>, CG is not used, so CG residual and ADMM residual curves are not the main diagnostics.
 Use Objective, Full-data residual, Data fidelity, TV penalty, Relative volume change, iteration time, and MBIR Preview.
 Some TV-term movement is normal because PDHG balances data fit and TV regularization rather than minimizing each term separately.
+</p>
+<p>
+For <code>tigre_zsharded_admm_gmres</code>, the main convergence signals are Objective, Full-data residual, Relative change, Primal
+residual, Dual residual, and GMRES residual. The V3 operator-seconds, transfer, cache, and buffer-pool graphs are cumulative
+performance counters; they should usually rise, and the meaningful quantity is their slope per iteration rather than their direction.
 </p>
 <table>
 <tr><th>Graph</th><th>Meaning</th><th>How to evaluate it</th></tr>
@@ -1788,17 +2175,27 @@ Some TV-term movement is normal because PDHG balances data fit and TV regulariza
 <tr>
 <td>ADMM primal residual</td>
 <td>ADMM consistency between image gradient and TV shrinkage variable.</td>
-<td>ADMM only. It should move toward Primal tolerance.</td>
+<td>Used by legacy ADMM and V3. It should move toward Primal tolerance.</td>
 </tr>
 <tr>
 <td>ADMM dual residual</td>
 <td>ADMM dual-variable change scaled by rho.</td>
-<td>ADMM only. It should move toward Dual tolerance. If primal and dual are very unbalanced, rho may need tuning.</td>
+<td>Used by legacy ADMM and V3. It should move toward Dual tolerance. If primal and dual are very unbalanced, rho may need tuning.</td>
 </tr>
 <tr>
 <td>CG residual</td>
 <td>Relative residual of the inner conjugate-gradient solve.</td>
-<td>ADMM only. If high at every iteration, increase Inner CG iterations or use a stricter CG tolerance.</td>
+<td>Legacy single-volume ADMM only. If high at every iteration, increase Inner CG iterations or use a stricter CG tolerance.</td>
+</tr>
+<tr>
+<td>GMRES residual</td>
+<td>Relative residual of the inner GMRES solve used by TIGRE z-sharded ADMM-GMRES.</td>
+<td>V3 only. If it stalls high, increase V3 GMRES restart or max iter., inspect geometry and adjointness diagnostics, and consider lowering rho if the TV penalty dominates.</td>
+</tr>
+<tr>
+<td>GMRES iterations</td>
+<td>Inner GMRES iteration count used in the current V3 ADMM step.</td>
+<td>V3 only. If this repeatedly hits the configured ceiling and GMRES residual is still high, raise the GMRES limit or restart size.</td>
 </tr>
 <tr>
 <td>Data fidelity term</td>
@@ -1814,6 +2211,26 @@ Some TV-term movement is normal because PDHG balances data fit and TV regulariza
 <td>Iteration time</td>
 <td>Seconds spent per iteration.</td>
 <td>Use to compare memory modes, batch sizes, and GPU selection.</td>
+</tr>
+<tr>
+<td>V3 operator seconds</td>
+<td>Cumulative V3 forward and backprojection kernel time.</td>
+<td>V3 only. Compare the slope between runs. If wall time is much larger than operator time, staging and host overhead dominate.</td>
+</tr>
+<tr>
+<td>V3 device transfer GiB</td>
+<td>Cumulative host/device transfer volume, including projection traffic.</td>
+<td>V3 only. This should rise. A lower slope per iteration is better.</td>
+</tr>
+<tr>
+<td>V3 device shard cache</td>
+<td>Cumulative hybrid shard-cache hits and misses.</td>
+<td>V3 only. Hits should grow relative to misses when the cache policy is helping.</td>
+</tr>
+<tr>
+<td>V3 device buffer pool</td>
+<td>Cumulative device buffer reuses, allocations, and pool trims.</td>
+<td>V3 only. Reuse is good; heavy allocation and trim churn suggests limited reusable headroom.</td>
 </tr>
 </table>
 <pre>
@@ -1850,7 +2267,7 @@ zoom, and pan controls as the other image tabs.
 <tr>
 <td>MBIR</td>
 <td>Live iteration graphs and a metrics table from the current run or metrics/metrics.csv for standard full MBIR.</td>
-<td>Use this for standard MBIR objective, residual, TV, relative-change, and solver-specific plots such as ADMM residuals and CG behavior when available.</td>
+<td>Use this for standard MBIR objective, residual, TV, relative-change, and solver-specific plots such as ADMM residuals, CG behavior, V3 GMRES, and V3 hybrid device activity when available.</td>
 </tr>
 <tr>
 <td>MBIR-lite</td>
@@ -2008,11 +2425,12 @@ and a highlighted point marks the automatic recommendation. The best shift shoul
 <li>If needed, run Fine Search Around Selected Shift and apply the refined center.</li>
 <li>If metadata has drift shifts, enable Use drift correction, choose drift stage, and confirm X/Y shift signs with preprocessing preview or exported drift-corrected transmission TIFFs.</li>
 <li>Run FDK. Inspect Tomogram View in axial, coronal, and sagittal orientations. If the volume is mirrored, transposed, blurred, or doubled, fix geometry/alignment before MBIR.</li>
-<li>For V2 MBIR, start with Solver pdhg_gpu_resident, lambda TV 0.001, Positivity on, GPU PDHG batch views auto, and a modest GPU PDHG iteration count such as 20-50 for a trial.</li>
+<li>For the default resident workflow, start with Solver <code>pdhg_gpu_resident</code>, lambda TV 0.001, Positivity on, GPU PDHG batch views auto, and a modest GPU PDHG iteration count such as 20-50 for a trial.</li>
+<li>For the dedicated TIGRE V3 workflow, choose Solver <code>tigre_zsharded_admm_gmres</code>, keep V3 residency, projection residency, vector cache, and z-shards on <code>auto</code>, and start with 5-10 V3 ADMM iterations plus moderate GMRES settings such as restart 8-12 and max iter. 12-20.</li>
 <li>For a large full-resolution run, use existing_fdk if you already have a saved FDK .npy. This avoids rerunning monolithic FDK inside MBIR.</li>
-<li>Click Run MBIR. Read the memory preflight dialog. For GPU-resident PDHG, check the per-GPU resident memory requirement, batch views, and memory safety budget.</li>
+<li>Click Run MBIR. Read the memory preflight dialog. For GPU-resident PDHG, check the per-GPU resident memory requirement, batch views, and memory safety budget. For TIGRE z-sharded ADMM-GMRES, check the chosen residency mode, host solver-state estimate, per-GPU working set, projection residency, and planner recommendations.</li>
 <li>During MBIR, watch Progress / Log, Metrics, Device Monitor, and MBIR Preview. Use MBIR Preview view/slice controls to request the slice you care about.</li>
-<li>Evaluate convergence with Objective, Data residual, Relative volume change, ADMM residuals if applicable, and visual preview stability.</li>
+<li>Evaluate convergence with Objective, Data residual, Relative volume change, solver-specific residuals, and visual preview stability. For V3, treat GMRES residual as a first-class metric and treat transfer/cache plots as cumulative performance counters.</li>
 <li>Inspect the final Tomogram View and MBIR Preview. The output run folder contains saved config, diagnostics, logs, FDK/MBIR volumes, metrics, and plots according to logging settings.</li>
 </ol>
 
@@ -2064,6 +2482,12 @@ Some config fields are not exposed in the left-side GUI but can be saved, loaded
 <tr><td>mbir.pdhg_chunk_slices</td><td>Number of z slices processed per TV chunk.</td><td>Lower reduces temporary RAM; higher may be faster.</td></tr>
 <tr><td>mbir.subset_tv_power_iterations</td><td>Power iterations for Subset-TV data step estimate.</td><td>More iterations improve estimate but add startup time.</td></tr>
 <tr><td>mbir.use_weights, weight_mode, weight_file, photon_count_based_weights, flat_intensity_based_weights</td><td>Future or experimental weighting controls.</td><td>Leave off unless the implementation you are using explicitly supports your weighting path.</td></tr>
+<tr><td>zsharded_admm.shards_per_gpu, reserve_vram_gb</td><td>Advanced V3 planner knobs for shard placement and extra VRAM headroom.</td><td>Leave at defaults unless you are tuning cluster hardware or debugging an edge memory case.</td></tr>
+<tr><td>zsharded_admm.max_cached_volume_vectors, projection_window_views, shard_group_slices</td><td>Advanced V3 cache and window sizing overrides beyond the GUI auto settings.</td><td>Use <code>auto</code> first. Override only after reading <code>v3_memory_plan.json</code> and confirming a specific bottleneck.</td></tr>
+<tr><td>zsharded_admm.reuse_device_buffers, trim_memory_pool_at_phase_boundaries, free_memory_pool_each_shard</td><td>Controls CuPy/native-bridge buffer reuse and pool flushing for V3.</td><td>Defaults favor safety. Change only for deliberate performance experiments and compare the V3 buffer-pool plots before keeping the change.</td></tr>
+<tr><td>zsharded_admm.prefer_full_projection_stack_on_gpu, prefer_full_current_vector_cache, allow_hybrid_solver_state</td><td>Planner preferences for projection residency and hybrid cache strategy.</td><td>Leave the defaults unless the V3 preflight and metrics show a specific reason to force a different behavior.</td></tr>
+<tr><td>zsharded_admm.pinned_host_staging, overlap_staging_and_tigre, metrics_every</td><td>Advanced V3 staging/performance knobs and metric cadence.</td><td>Defaults are good for production. Increase <code>metrics_every</code> only to reduce overhead on very long runs.</td></tr>
+<tr><td>zsharded_admm.max_adjointness_warning, run_operator_parity_tests, fail_on_operator_parity_error, max_forward_parity_error, max_backprojection_parity_error</td><td>V3 operator-diagnostic and developer safety controls.</td><td>Keep defaults for production. Enable parity tests only when validating backend changes, new hardware, or a new build of the native bridge.</td></tr>
 <tr><td>gpu_pdhg.projector_backend</td><td>Resident projector backend used by <code>pdhg_gpu_resident</code>.</td><td>Default <code>matched_voxel</code>. Use this for production. <code>leap_torch</code> is experimental and guarded. <code>astra</code> is rejected for production resident PDHG.</td></tr>
 <tr><td>gpu_pdhg.exact_full_data, ordered_subset_mode</td><td>Controls whether resident PDHG uses exact full-data batching or an approximate subset mode.</td><td>Defaults true and false. Keep these defaults; ordered-subset resident PDHG is intentionally not enabled for production.</td></tr>
 <tr><td>gpu_pdhg.primal_dtype, projection_dtype, data_dual_dtype</td><td>Device array dtypes for resident volume, projection buffers, and projection data duals.</td><td>Defaults float32. Change only for deliberate numerical or memory experiments.</td></tr>
@@ -2224,10 +2648,16 @@ Some config fields are not exposed in the left-side GUI but can be saved, loaded
 <p>Yes. FDK is the fastest way to validate geometry, center, angle sign, orientation, and GPU availability. MBIR should refine a plausible reconstruction, not diagnose basic geometry from scratch.</p>
 
 <h3>What is the best default solver?</h3>
-<p>For V2, start with <code>pdhg_gpu_resident</code>. It is the current default and uses the new resident GPU solver path. Use <code>auto</code> when you deliberately want the legacy TIGRE solver selector; it chooses ADMM when memory is safe, PDHG when ADMM is too large, and streaming subset-TV when the dataset is very large.</p>
+<p>For most runs, start with <code>pdhg_gpu_resident</code>. It is the current default and uses the resident GPU solver path. Choose <code>tigre_zsharded_admm_gmres</code> when you explicitly want the V3 TIGRE z-sharded solver. Use <code>auto</code> when you want the original memory-adaptive single-volume stack; it chooses ADMM, low-memory PDHG, or streaming subset-TV, but it does not choose V3.</p>
 
 <h3>What is the best default memory mode?</h3>
-<p>For <code>pdhg_gpu_resident</code>, the Memory mode menu is hidden and saved as <code>auto</code>; resident memory is controlled by GPU PDHG batch views and GPU PDHG memory safety. For legacy TIGRE solvers, use Memory mode <code>auto</code>.</p>
+<p>For <code>pdhg_gpu_resident</code>, the Memory mode menu is hidden and saved as <code>auto</code>; resident memory is controlled by GPU PDHG batch views and GPU PDHG memory safety. For <code>tigre_zsharded_admm_gmres</code>, the key knobs are <code>V3 residency</code>, <code>V3 projection residency</code>, <code>V3 vector cache</code>, and <code>V3 z-shards</code>. For the original single-volume TIGRE solvers, use Memory mode <code>auto</code>.</p>
+
+<h3>When should I use tigre_zsharded_admm_gmres?</h3>
+<p>Use it when you want the dedicated V3 exact full-data TIGRE path, explicit z-sharding, or the hybrid or multi-GPU solver workflow. It is especially useful when you want TIGRE <code>Ax</code> plus matched <code>Atb</code> physics on a volume that is awkward for a monolithic single-volume solve.</p>
+
+<h3>Does auto ever switch into V3?</h3>
+<p>No. <code>auto</code> only switches among the original single-volume ADMM, low-memory PDHG, and streaming subset-TV solvers. Choose <code>tigre_zsharded_admm_gmres</code> explicitly when you want the V3 path.</p>
 
 <h3>Why are ADMM iterations, CG iterations, CG tolerance, Memory mode, Projection batch size, and Ordered subsets hidden?</h3>
 <p>They are not used by <code>pdhg_gpu_resident</code>. The resident solver has no inner CG loop, does not allocate ADMM splitting arrays, and does not use the legacy TIGRE memory scheduler. Switch Solver to <code>auto</code> or <code>admm</code> to show those controls again.</p>
@@ -2269,7 +2699,7 @@ Some config fields are not exposed in the left-side GUI but can be saved, loaded
 <p>No. Image display controls change only how the active image is shown in the GUI.</p>
 
 <h3>Do I need CuPy?</h3>
-<p>Yes for <code>pdhg_gpu_resident</code>. CuPy with a CUDA-matched build is required for resident device arrays and CUDA kernels. CuPy is not required for the older legacy TIGRE-only workflows.</p>
+<p>Yes for <code>pdhg_gpu_resident</code>. CuPy with a CUDA-matched build is required for resident device arrays and CUDA kernels. TIGRE z-sharded hybrid or resident V3 paths also depend on the installed GPU stack and native bridge, while staged TIGRE fallback and the older legacy TIGRE-only workflows do not impose the same resident-solver requirement.</p>
 
 <h3>Where are outputs saved?</h3>
 <p>Inside a timestamped run folder under Output folder. The run folder includes the saved config, diagnostics, logs, and reconstruction outputs produced by the selected run mode.</p>

@@ -54,4 +54,8 @@ def test_metrics_tab_uses_positive_iteration_counts_for_solver_panels() -> None:
     assert 'if not v3_solver and _rows_have_positive_values(rows, "cg_iterations")' in source
     assert 'if v3_solver and _rows_have_finite_values(rows, "gmres_relative_residual")' in source
     assert 'if v3_solver and _rows_have_positive_values(rows, "gmres_iterations")' in source
+    assert 'if v3_solver and _rows_have_any_positive_values(rows, ("operator_forward_seconds", "operator_backproject_seconds"))' in source
+    assert 'if v3_solver and _rows_have_any_positive_values(rows, ("h2d_total_gib", "d2h_total_gib"))' in source
+    assert 'if v3_solver and _rows_have_any_positive_values(rows, ("device_cache_hits", "device_cache_misses"))' in source
+    assert 'if v3_solver and _rows_have_any_positive_values(rows, ("buffer_reuses", "buffer_allocations", "pool_trims"))' in source
     assert 'if _rows_have_finite_values(rows, "cg_iterations")' not in source

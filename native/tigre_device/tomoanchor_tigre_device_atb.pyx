@@ -14,11 +14,11 @@ np.import_array()
 
 
 cdef extern from "voxel_backprojection.hpp":
-    cdef int voxel_backprojection(float* projections, c_Geometry geo, float* result, float* alphas, int nalpha, const c_GpuIds& gpuids)
+    cdef int voxel_backprojection(float* projections, c_Geometry geo, float* result, float* alphas, int nalpha, const c_GpuIds& gpuids) except +
 cdef extern from "voxel_backprojection2.hpp":
-    cdef int voxel_backprojection2(float* projections, c_Geometry geo, float* result, float* alphas, int nalpha, const c_GpuIds& gpuids)
+    cdef int voxel_backprojection2(float* projections, c_Geometry geo, float* result, float* alphas, int nalpha, const c_GpuIds& gpuids) except +
 cdef extern from "voxel_backprojection_parallel.hpp":
-    cdef int voxel_backprojection_parallel(float* projections, c_Geometry geo, float* result, float* alphas, int nalpha, const c_GpuIds& gpuids)
+    cdef int voxel_backprojection_parallel(float* projections, c_Geometry geo, float* result, float* alphas, int nalpha, const c_GpuIds& gpuids) except +
 
 
 def atb_device(

@@ -613,35 +613,106 @@ class MetricsPlotWidget(QWidget):
             return
         solver = _solver_from_rows(rows)
         v3_solver = _is_v3_solver_key(solver)
-        panels = [
-            ("objective", "Objective", ACCENT_COLOR, True),
-            ("data_residual", "Data residual", "#80D6B6", True),
-            ("data_fidelity", "Data term", "#A8C7F7", True),
-            ("tv_term", "TV term", "#FFCC80", True),
-            ("relative_x_change", "Relative change", "#DDE8F7", True),
-            ("elapsed_s", "Elapsed seconds", "#B39DDB", False),
+        panels: list[dict[str, object]] = [
+            {"kind": "single", "key": "objective", "title": "Objective", "color": ACCENT_COLOR, "log_y": True},
+            {"kind": "single", "key": "data_residual", "title": "Data residual", "color": "#80D6B6", "log_y": True},
+            {"kind": "single", "key": "data_fidelity", "title": "Data term", "color": "#A8C7F7", "log_y": True},
+            {"kind": "single", "key": "tv_term", "title": "TV term", "color": "#FFCC80", "log_y": True},
+            {"kind": "single", "key": "relative_x_change", "title": "Relative change", "color": "#DDE8F7", "log_y": True},
+            {"kind": "single", "key": "elapsed_s", "title": "Elapsed seconds", "color": "#B39DDB", "log_y": False},
         ]
         if _rows_have_finite_values(rows, "primal_residual"):
-            panels.append(("primal_residual", "Primal residual", "#FF8A80", True))
+            panels.append({"kind": "single", "key": "primal_residual", "title": "Primal residual", "color": "#FF8A80", "log_y": True})
         if _rows_have_finite_values(rows, "dual_residual"):
-            panels.append(("dual_residual", "Dual residual", "#F48FB1", True))
+            panels.append({"kind": "single", "key": "dual_residual", "title": "Dual residual", "color": "#F48FB1", "log_y": True})
         if not v3_solver and _rows_have_finite_values(rows, "cg_residual"):
-            panels.append(("cg_residual", "CG residual", "#90CAF9", True))
+            panels.append({"kind": "single", "key": "cg_residual", "title": "CG residual", "color": "#90CAF9", "log_y": True})
         if not v3_solver and _rows_have_positive_values(rows, "cg_iterations"):
-            panels.append(("cg_iterations", "CG iterations", "#A5D6A7", False))
+            panels.append({"kind": "single", "key": "cg_iterations", "title": "CG iterations", "color": "#A5D6A7", "log_y": False})
         if v3_solver and _rows_have_finite_values(rows, "gmres_relative_residual"):
-            panels.append(("gmres_relative_residual", "GMRES residual", "#4DD0E1", True))
+            panels.append({"kind": "single", "key": "gmres_relative_residual", "title": "GMRES residual", "color": "#4DD0E1", "log_y": True})
         if v3_solver and _rows_have_positive_values(rows, "gmres_iterations"):
-            panels.append(("gmres_iterations", "GMRES iterations", "#C5E1A5", False))
+            panels.append({"kind": "single", "key": "gmres_iterations", "title": "GMRES iterations", "color": "#C5E1A5", "log_y": False})
+        if v3_solver and _rows_have_any_positive_values(rows, ("operator_forward_seconds", "operator_backproject_seconds")):
+            panels.append(
+                {
+                    "kind": "multi",
+                    "title": "TIGRE operator seconds",
+                    "series": (
+                        ("operator_forward_seconds", "forward", "#4DD0E1"),
+                        ("operator_backproject_seconds", "backproject", "#FFCC80"),
+                    ),
+                    "log_y": False,
+                }
+            )
+        if v3_solver and _rows_have_any_positive_values(rows, ("h2d_total_gib", "d2h_total_gib")):
+            panels.append(
+                {
+                    "kind": "multi",
+                    "title": "Device transfer GiB",
+                    "series": (
+                        ("h2d_total_gib", "H2D total", "#80D6B6"),
+                        ("d2h_total_gib", "D2H total", "#FF8A80"),
+                        ("h2d_projection_gib", "H2D projections", "#A8C7F7"),
+                        ("d2h_projection_gib", "D2H projections", "#F48FB1"),
+                    ),
+                    "log_y": False,
+                }
+            )
+        if v3_solver and _rows_have_any_positive_values(rows, ("device_cache_hits", "device_cache_misses")):
+            panels.append(
+                {
+                    "kind": "multi",
+                    "title": "Device shard cache",
+                    "series": (
+                        ("device_cache_hits", "hits", "#C5E1A5"),
+                        ("device_cache_misses", "misses", "#FF8A80"),
+                    ),
+                    "log_y": False,
+                }
+            )
+        if v3_solver and _rows_have_any_positive_values(rows, ("buffer_reuses", "buffer_allocations", "pool_trims")):
+            panels.append(
+                {
+                    "kind": "multi",
+                    "title": "Device buffer pool",
+                    "series": (
+                        ("buffer_reuses", "reuses", "#80D6B6"),
+                        ("buffer_allocations", "allocations", "#FFCC80"),
+                        ("pool_trims", "trims", "#F48FB1"),
+                    ),
+                    "log_y": False,
+                }
+            )
         self._size_canvas_for_plot_grid(
             minimum_width=1120,
             fallback_width=1460,
-            height_ratio=0.72 if len(panels) <= 6 else 0.9,
+            height_ratio=0.72 if len(panels) <= 6 else min(1.18, 0.84 + 0.035 * max(0, len(panels) - 6)),
         )
         iterations = np.asarray([_to_float(row.get("iteration"), index + 1) for index, row in enumerate(rows)], dtype=np.float64)
-        for spec, (key, title, color, log_y) in zip(_panel_specs_for_count(self.figure, len(panels)), panels):
+        for spec, panel in zip(_panel_specs_for_count(self.figure, len(panels)), panels):
             axis = self.figure.add_subplot(spec)
-            _plot_metric_panel(axis, iterations, rows, key, title, color, log_y, "Iteration")
+            if panel["kind"] == "multi":
+                _plot_multi_metric_panel(
+                    axis,
+                    iterations,
+                    rows,
+                    panel["series"],
+                    str(panel["title"]),
+                    bool(panel["log_y"]),
+                    "Iteration",
+                )
+            else:
+                _plot_metric_panel(
+                    axis,
+                    iterations,
+                    rows,
+                    str(panel["key"]),
+                    str(panel["title"]),
+                    str(panel["color"]),
+                    bool(panel["log_y"]),
+                    "Iteration",
+                )
         self.figure.subplots_adjust(left=0.055, right=0.985, top=0.955, bottom=0.06, hspace=0.28, wspace=0.22)
         self.canvas.draw_idle()
         self._emit_image_changed()
@@ -1396,7 +1467,7 @@ def _load_metrics_refresh_result(request: _MetricsRefreshRequest) -> _MetricsRef
             status_text=status_text,
             table_note_text=(
                 "Standard MBIR shows solver-specific panels only when those values are available. "
-                "ADMM residual, CG, and V3 GMRES plots appear automatically when present."
+                "ADMM residual, CG, V3 GMRES, and V3 hybrid transfer/cache/timing plots appear automatically when present."
             ),
             rows=rows,
             highlight_index=None,
@@ -1519,6 +1590,29 @@ def _mbir_metric_row_from_object(metric: object, previous_elapsed: float = 0.0) 
         "shard_count": getattr(metric, "shard_count", ""),
         "gpu_count": getattr(metric, "gpu_count", ""),
         "residency_mode": getattr(metric, "residency_mode", ""),
+        "execution_strategy": getattr(metric, "execution_strategy", ""),
+        "projection_residency": getattr(metric, "projection_residency", ""),
+        "vector_cache_policy": getattr(metric, "vector_cache_policy", ""),
+        "projection_batch_size": getattr(metric, "projection_batch_size", ""),
+        "projection_window_views": getattr(metric, "projection_window_views", ""),
+        "shard_group_slices": getattr(metric, "shard_group_slices", ""),
+        "shard_group_count": getattr(metric, "shard_group_count", ""),
+        "full_current_vector_cached": getattr(metric, "full_current_vector_cached", ""),
+        "operator_forward_calls": getattr(metric, "operator_forward_calls", ""),
+        "operator_backproject_calls": getattr(metric, "operator_backproject_calls", ""),
+        "operator_forward_seconds": getattr(metric, "operator_forward_seconds", ""),
+        "operator_backproject_seconds": getattr(metric, "operator_backproject_seconds", ""),
+        "h2d_volume_gib": getattr(metric, "h2d_volume_gib", ""),
+        "d2h_volume_gib": getattr(metric, "d2h_volume_gib", ""),
+        "h2d_projection_gib": getattr(metric, "h2d_projection_gib", ""),
+        "d2h_projection_gib": getattr(metric, "d2h_projection_gib", ""),
+        "h2d_total_gib": getattr(metric, "h2d_total_gib", ""),
+        "d2h_total_gib": getattr(metric, "d2h_total_gib", ""),
+        "device_cache_hits": getattr(metric, "device_cache_hits", ""),
+        "device_cache_misses": getattr(metric, "device_cache_misses", ""),
+        "buffer_reuses": getattr(metric, "buffer_reuses", ""),
+        "buffer_allocations": getattr(metric, "buffer_allocations", ""),
+        "pool_trims": getattr(metric, "pool_trims", ""),
         "elapsed_s": elapsed,
         "solver": getattr(metric, "solver", ""),
     }
@@ -1552,6 +1646,8 @@ def _to_float(value: object, default: float = float("nan")) -> float:
 
 
 def _format_table_value(value: object) -> str:
+    if isinstance(value, (bool, np.bool_)):
+        return "true" if bool(value) else "false"
     if isinstance(value, (float, np.floating)):
         return f"{float(value):.6g}"
     if isinstance(value, (int, np.integer)):
@@ -1568,6 +1664,10 @@ def _rows_have_finite_values(rows: list[dict[str, object]], key: str) -> bool:
 
 def _rows_have_positive_values(rows: list[dict[str, object]], key: str) -> bool:
     return any(_to_float(row.get(key)) > 0.0 for row in rows)
+
+
+def _rows_have_any_positive_values(rows: list[dict[str, object]], keys: tuple[str, ...]) -> bool:
+    return any(_rows_have_positive_values(rows, key) for key in keys)
 
 
 def _solver_from_rows(rows: list[dict[str, object]]) -> str:
@@ -1658,6 +1758,46 @@ def _plot_metric_panel(
     axis.set_title(title, color=TEXT_COLOR, fontsize=11)
     axis.set_xlabel(x_label, fontsize=9)
     axis.tick_params(labelsize=8)
+
+
+def _plot_multi_metric_panel(
+    axis,
+    iterations: np.ndarray,
+    rows: list[dict[str, object]],
+    series: tuple[tuple[str, str, str], ...],
+    title: str,
+    log_y: bool,
+    x_label: str,
+) -> None:
+    style_axis(axis, grid=True)
+    any_plotted = False
+    for key, label, color in series:
+        values = np.asarray([_to_float(row.get(key)) for row in rows], dtype=np.float64)
+        finite = np.isfinite(iterations) & np.isfinite(values)
+        if not np.any(finite):
+            continue
+        plot_values = np.maximum(values[finite], 1e-30) if log_y else values[finite]
+        axis.plot(iterations[finite], plot_values, linewidth=1.35, marker="o", markersize=3, color=color, label=label)
+        any_plotted = True
+    if not any_plotted:
+        axis.text(0.5, 0.5, "No finite values", ha="center", va="center", transform=axis.transAxes, color=MUTED_TEXT_COLOR)
+        axis.axis("off")
+        return
+    finite_iterations = iterations[np.isfinite(iterations)]
+    if finite_iterations.size:
+        min_iteration = float(np.min(finite_iterations))
+        max_iteration = float(np.max(finite_iterations))
+        if max_iteration <= min_iteration:
+            axis.set_xlim(min_iteration - 0.5, max_iteration + 0.5)
+        else:
+            axis.set_xlim(min_iteration, max_iteration)
+    if log_y:
+        axis.set_yscale("log")
+    axis.margins(y=0.16)
+    axis.set_title(title, color=TEXT_COLOR, fontsize=11)
+    axis.set_xlabel(x_label, fontsize=9)
+    axis.tick_params(labelsize=8)
+    _style_legend(axis.legend(fontsize=7))
 
 
 class DeviceMonitorWidget(QWidget):

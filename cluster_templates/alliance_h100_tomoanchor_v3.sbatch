@@ -22,7 +22,7 @@ python tomoanchor_gpu_v3.py \
   --config tv_mbir_ct_recon/examples/zsharded_admm_h100.yaml \
   --solver tigre_zsharded_admm_gmres \
   --z-shards auto \
-  --v3-residency staged_tigre \
+  --v3-residency auto \
   --projection-batch-size 64 \
   --gpus auto \
   --cluster-mode

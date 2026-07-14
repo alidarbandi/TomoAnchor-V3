@@ -5,8 +5,9 @@ This document explains the current TomoAnchor V3 `device_tigre` pathway in detai
 The important summary is:
 
 - V3 solves a globally coupled, z-sharded TIGRE-physics MBIR problem.
-- `device_tigre` is the normal strict native bridge mode.
-- In `device_tigre`, ADMM-GMRES solver vectors stay host-resident as NumPy shards, and one active z-shard at a time is streamed through the GPU for native TIGRE `Ax` and matched `Atb`.
+- `device_tigre_hybrid` is now the normal strict native bridge mode.
+- In `device_tigre_hybrid`, ADMM-GMRES solver vectors stay host-resident as NumPy shards while the current TIGRE input vector, projection windows/stacks, and reusable work buffers are cached on GPU according to the memory plan.
+- `device_tigre_streamed` preserves the old one-active-shard native behavior as a lowest-memory fallback.
 - `device_tigre_resident` is the explicit full-CuPy mode that keeps all solver shards on the selected GPUs.
 - V3 z-sharding is not independent slab reconstruction. Forward projections are summed across all z-shards before any backprojection is applied.
 
@@ -150,27 +151,32 @@ NumPy shard -> stock tigre.Ax / tigre.Atb -> NumPy result
 
 It preserves TIGRE physics, but it is not the native CuPy device-pointer pathway.
 
-### `device_tigre`
+### `device_tigre_hybrid`
 
-This is the normal strict native bridge mode.
+This is the normal strict native bridge mode. Old configs using `device_tigre` are interpreted as this mode.
 
 Current behavior:
 
 ```text
 ADMM-GMRES solver vectors: host NumPy ShardedVolume
-Active TIGRE shard call:   temporary CuPy upload
+TIGRE input vector:        cached on GPU during a normal/data-gradient call
+Projection data/residuals: full stack or projection windows on GPU when safe
 TIGRE kernel call:         native device-pointer bridge
 Result:                    copied back to host NumPy shard/projection
 ```
 
-This is the intended A5000-friendly z-shard streaming mode. It does not keep all solver shards on the GPU.
+This is the intended production A5000/H100-friendly mode. It does not keep all ADMM-GMRES state on GPU.
 
 In this mode:
 
 ```python
 operator.xp is numpy
-operator._device_streamed is True
+operator._device_hybrid is True
 ```
+
+### `device_tigre_streamed`
+
+This is the legacy one-active-shard native bridge mode. It keeps solver vectors host-resident and streams one shard through the native bridge at a time. It now reuses projection residual uploads across shard backprojections and does not free CuPy pools per shard unless requested.
 
 ### `device_tigre_resident`
 
@@ -194,7 +200,7 @@ operator._device_streamed is False
 
 ### `auto`
 
-`auto` tries to use `device_tigre` when the native bridge is importable. If the bridge is missing and strict residency is not required, it falls back to `staged_tigre`.
+`auto` uses the memory planner to choose full resident only when it fits, otherwise hybrid full-current-vector, hybrid shard-group, streamed native fallback, or `staged_tigre` when the native bridge is missing and strict residency is not required.
 
 If `require_strict_gpu_residency: true`, missing native bridge support fails closed instead of silently falling back.
 
@@ -1102,13 +1108,13 @@ The `device_tigre` pathway does not guarantee:
 
 ## Practical Tuning
 
-If GPU VRAM is high:
+If GPU VRAM is low:
 
 - Increase `shard_count`.
-- Lower `projection_batch_size`.
-- Use streamed `device_tigre`, not `device_tigre_resident`.
+- Lower `projection_window_views` or `projection_batch_size`.
+- Use `device_tigre_hybrid` or `device_tigre_streamed`, not forced `device_tigre_resident`.
 
-If host RAM is high:
+If host RAM is low:
 
 - Lower `gmres_restart`.
 - Lower `gmres_max_iterations` for testing.

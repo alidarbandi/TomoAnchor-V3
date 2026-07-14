@@ -17,6 +17,22 @@ def test_help_manual_documents_gpu_resident_pdhg_workflow() -> None:
     assert "Yes for <code>pdhg_gpu_resident</code>" in source
 
 
+def test_help_manual_documents_v3_tigre_zsharded_workflow() -> None:
+    source = (Path(__file__).resolve().parents[1] / "src" / "gui" / "help_manual.py").read_text(encoding="utf-8")
+
+    assert 'href="#tigre-zsharded-admm-gmres"' in source
+    assert '<h2 id="tigre-zsharded-admm-gmres">TIGRE Z-Sharded ADMM-GMRES Workflow</h2>' in source
+    assert '<h3 id="tigre-zsharded-parameters">TIGRE Z-Sharded ADMM-GMRES Parameters</h3>' in source
+    assert '<h3 id="tigre-zsharded-metrics">TIGRE Z-Sharded ADMM-GMRES Metrics and Graphs</h3>' in source
+    assert '<h3 id="tigre-zsharded-tutorial">TIGRE Z-Sharded ADMM-GMRES Tutorial</h3>' in source
+    assert '<h3 id="tigre-zsharded-faq">TIGRE Z-Sharded ADMM-GMRES FAQ</h3>' in source
+    assert "V3 z-shards" in source
+    assert "V3 residency" in source
+    assert "V3 GMRES restart" in source
+    assert "V3 device transfer GiB" in source
+    assert "Choose <code>tigre_zsharded_admm_gmres</code> explicitly when you want V3." in source
+
+
 def test_help_manual_has_no_stale_gpu_resident_guidance() -> None:
     source = (Path(__file__).resolve().parents[1] / "src" / "gui" / "help_manual.py").read_text(encoding="utf-8")
 
@@ -32,6 +48,8 @@ def test_help_manual_has_no_stale_gpu_resident_guidance() -> None:
         "Watch current iteration, CG progress",
         "For PDHG lower pdhg_step_safety in YAML",
         "Runs preprocessing, initialization, and TV-MBIR with the selected solver and memory mode.",
+        "older TIGRE/ADMM workflow",
+        "legacy TIGRE solver selector",
     )
     for phrase in stale_phrases:
         assert phrase not in source

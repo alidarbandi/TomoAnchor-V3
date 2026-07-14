@@ -123,7 +123,10 @@ class ShardedVolume:
         _require_compatible(self, other)
         total = 0.0
         for left, right in zip(self.shards, other.shards):
-            value = self.xp.sum(left.astype(self.xp.float64, copy=False) * right.astype(self.xp.float64, copy=False))
+            if self.xp is np:
+                value = np.vdot(left.ravel(), right.ravel())
+            else:
+                value = self.xp.vdot(left.ravel(), right.ravel())
             total += float(_scalar_to_host(value))
         return float(total)
 

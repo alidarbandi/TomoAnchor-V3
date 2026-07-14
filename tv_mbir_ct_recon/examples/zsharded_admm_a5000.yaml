@@ -17,14 +17,21 @@ gpu:
 
 zsharded_admm:
   enabled: true
-  shard_count: 4
+  shard_count: "auto"
   shards_per_gpu: 1
-  residency_mode: "staged_tigre"
-  require_strict_gpu_residency: false
-  projection_batch_size: 16
-  gmres_restart: 10
+  residency_mode: "auto"
+  require_strict_gpu_residency: true
+  projection_batch_size: 32
+  gmres_restart: 8
   gmres_max_iterations: 25
   gmres_tolerance: 1.0e-4
+  vram_safety_fraction: 0.75
+  min_free_vram_gb: 2.0
+  reserve_vram_gb: 1.5
+  projection_residency: "auto"
+  vector_cache_policy: "auto"
+  projection_window_views: "auto"
+  shard_group_slices: "auto"
   checkpoint_every: 1
   preview_every: 1
   metrics_every: 1

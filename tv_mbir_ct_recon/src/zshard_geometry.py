@@ -43,7 +43,11 @@ def partition_volume_z(
     shape = _normalize_shape(volume_shape)
     nz = shape[0]
     min_slices = max(1, int(min_slices))
-    requested = _resolve_shard_count(shard_count, nz, min_slices)
+    if isinstance(shard_count, str) and str(shard_count).strip().lower() == "auto":
+        gpu_count = max(1, len(tuple(gpu_ids or ())))
+        requested = max(1, min(nz, gpu_count * max(1, (nz + max(min_slices, 128) - 1) // max(min_slices, 128))))
+    else:
+        requested = _resolve_shard_count(shard_count, nz, min_slices)
     if requested <= 0:
         raise ValueError("shard_count must resolve to at least one shard.")
     if requested * min_slices > nz:
