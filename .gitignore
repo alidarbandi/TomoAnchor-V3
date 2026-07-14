@@ -9,6 +9,8 @@ __pycache__/
 htmlcov/
 
 # Virtual environments and local tooling
+.micromamba/
+.tools/
 .venv/
 venv/
 env/

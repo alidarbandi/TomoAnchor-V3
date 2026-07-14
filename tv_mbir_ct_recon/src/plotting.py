@@ -63,6 +63,17 @@ def save_metrics_plots(folder: str | Path, metrics: list[ADMMIterationMetrics]) 
     cg_residuals = _metric_series(metrics, "cg_residual")
     gmres_residuals = _metric_series(metrics, "gmres_relative_residual")
     gmres_iterations = _metric_series(metrics, "gmres_iterations")
+    operator_forward_seconds = _metric_series(metrics, "operator_forward_seconds")
+    operator_backproject_seconds = _metric_series(metrics, "operator_backproject_seconds")
+    h2d_total_gib = _metric_series(metrics, "h2d_total_gib")
+    d2h_total_gib = _metric_series(metrics, "d2h_total_gib")
+    h2d_projection_gib = _metric_series(metrics, "h2d_projection_gib")
+    d2h_projection_gib = _metric_series(metrics, "d2h_projection_gib")
+    device_cache_hits = _metric_series(metrics, "device_cache_hits")
+    device_cache_misses = _metric_series(metrics, "device_cache_misses")
+    buffer_reuses = _metric_series(metrics, "buffer_reuses")
+    buffer_allocations = _metric_series(metrics, "buffer_allocations")
+    pool_trims = _metric_series(metrics, "pool_trims")
     if _has_finite_values(primal_residuals):
         saved.append(_plot_series(output / "residuals_plot.png", iterations, primal_residuals, "ADMM primal residual", logy=True))
     if _has_finite_values(dual_residuals):
@@ -72,6 +83,47 @@ def save_metrics_plots(folder: str | Path, metrics: list[ADMMIterationMetrics]) 
     if _has_finite_values(gmres_residuals):
         saved.append(_plot_series(output / "gmres_residual_plot.png", iterations, gmres_residuals, "GMRES residual", logy=True))
         saved.append(_plot_series(output / "gmres_iterations_plot.png", iterations, gmres_iterations, "GMRES iterations"))
+    if _has_positive_values(operator_forward_seconds) or _has_positive_values(operator_backproject_seconds):
+        saved.append(
+            _plot_multi(
+                output / "v3_operator_seconds_plot.png",
+                iterations,
+                {"Forward": operator_forward_seconds, "Backproject": operator_backproject_seconds},
+                "V3 TIGRE operator seconds",
+            )
+        )
+    if _has_positive_values(h2d_total_gib) or _has_positive_values(d2h_total_gib):
+        saved.append(
+            _plot_multi(
+                output / "v3_device_transfer_plot.png",
+                iterations,
+                {
+                    "H2D total": h2d_total_gib,
+                    "D2H total": d2h_total_gib,
+                    "H2D projections": h2d_projection_gib,
+                    "D2H projections": d2h_projection_gib,
+                },
+                "V3 device transfer GiB",
+            )
+        )
+    if _has_positive_values(device_cache_hits) or _has_positive_values(device_cache_misses):
+        saved.append(
+            _plot_multi(
+                output / "v3_device_cache_plot.png",
+                iterations,
+                {"Hits": device_cache_hits, "Misses": device_cache_misses},
+                "V3 device shard cache",
+            )
+        )
+    if _has_positive_values(buffer_reuses) or _has_positive_values(buffer_allocations) or _has_positive_values(pool_trims):
+        saved.append(
+            _plot_multi(
+                output / "v3_buffer_pool_plot.png",
+                iterations,
+                {"Reuses": buffer_reuses, "Allocations": buffer_allocations, "Pool trims": pool_trims},
+                "V3 device buffer pool",
+            )
+        )
     return saved
 
 
@@ -87,6 +139,10 @@ def _metric_series(metrics: list[ADMMIterationMetrics], name: str) -> list[float
 
 def _has_finite_values(values: list[float]) -> bool:
     return bool(np.any(np.isfinite(np.asarray(values, dtype=np.float64))))
+
+
+def _has_positive_values(values: list[float]) -> bool:
+    return bool(np.any(np.asarray(values, dtype=np.float64) > 0.0))
 
 
 def _plot_series(path: Path, x: list[int], y: list[float], title: str, logy: bool = False) -> Path:

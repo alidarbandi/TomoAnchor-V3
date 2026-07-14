@@ -6,7 +6,7 @@ channels:
   - defaults
 dependencies:
   - python=3.10
-  - numpy
+  - numpy=1.26.4
   - scipy
   - pandas
   - tifffile
@@ -17,7 +17,5 @@ dependencies:
   - pyqt
   - pytest
   - tigre=2.6
+  - cupy=13.4.1
   - cuda-nvcc
-  - pip
-  - pip:
-      - cupy-cuda12x[ctk]

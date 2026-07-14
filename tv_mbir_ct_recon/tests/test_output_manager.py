@@ -46,6 +46,9 @@ def test_write_metrics_csv_adds_monitoring_columns(tmp_path) -> None:
     assert rows[0]["iteration"] == "1"
     assert "data_residual" in rows[0]
     assert "iteration_time_s" in rows[0]
+    assert "execution_strategy" in rows[0]
+    assert "h2d_total_gib" in rows[0]
+    assert "device_cache_hits" in rows[0]
 
 
 def test_save_metrics_plots_includes_v3_gmres_outputs(tmp_path) -> None:
@@ -68,7 +71,19 @@ def test_save_metrics_plots_includes_v3_gmres_outputs(tmp_path) -> None:
             projection_batches=3,
             shard_count=4,
             gpu_count=1,
-            residency_mode="staged_tigre",
+            residency_mode="device_tigre_hybrid",
+            execution_strategy="hybrid_full_current_vector",
+            operator_forward_seconds=1.2,
+            operator_backproject_seconds=2.4,
+            h2d_projection_gib=0.5,
+            d2h_projection_gib=0.25,
+            h2d_total_gib=1.5,
+            d2h_total_gib=0.75,
+            device_cache_hits=2,
+            device_cache_misses=1,
+            buffer_reuses=3,
+            buffer_allocations=1,
+            pool_trims=1,
         ),
         ADMMIterationMetrics(
             iteration=2,
@@ -88,7 +103,19 @@ def test_save_metrics_plots_includes_v3_gmres_outputs(tmp_path) -> None:
             projection_batches=3,
             shard_count=4,
             gpu_count=1,
-            residency_mode="staged_tigre",
+            residency_mode="device_tigre_hybrid",
+            execution_strategy="hybrid_full_current_vector",
+            operator_forward_seconds=2.0,
+            operator_backproject_seconds=3.5,
+            h2d_projection_gib=0.8,
+            d2h_projection_gib=0.4,
+            h2d_total_gib=2.4,
+            d2h_total_gib=1.2,
+            device_cache_hits=5,
+            device_cache_misses=1,
+            buffer_reuses=7,
+            buffer_allocations=1,
+            pool_trims=1,
         ),
     ]
     saved = save_metrics_plots(tmp_path, metrics)
@@ -96,4 +123,8 @@ def test_save_metrics_plots_includes_v3_gmres_outputs(tmp_path) -> None:
     assert "gmres_residual_plot.png" in saved_names
     assert "gmres_iterations_plot.png" in saved_names
     assert "dual_residual_plot.png" in saved_names
+    assert "v3_operator_seconds_plot.png" in saved_names
+    assert "v3_device_transfer_plot.png" in saved_names
+    assert "v3_device_cache_plot.png" in saved_names
+    assert "v3_buffer_pool_plot.png" in saved_names
     assert all(path.exists() for path in saved)

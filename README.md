@@ -4,7 +4,7 @@ TomoAnchor V3 is a Zeiss Versa cone-beam CT reconstruction application with a de
 
 The root launchers are `mbir.py`, `tomoanchor_gpu_pdhg.py`, and `tomoanchor_gpu_v3.py`. The implementation lives under `tv_mbir_ct_recon/`.
 
-For setup instructions, CUDA/TIGRE requirements, and `device_tigre` build steps, see [INSTALLATION.md](INSTALLATION.md).
+For setup instructions, CUDA/TIGRE requirements, packages, and `device_tigre` build steps, see [ENVIRONMENT_SETUP.md](ENVIRONMENT_SETUP.md) and [INSTALLATION.md](INSTALLATION.md). For Alliance Canada H100 jobs using strict V3 full GPU residency, see [ALLIANCE_H100_V3.md](ALLIANCE_H100_V3.md).
 
 ## What Is Included
 
@@ -33,10 +33,11 @@ out_s = B_s W^2 y + rho (G^T G x)_s
 
 Residency modes:
 
-- `staged_tigre`: production default today. It uses stock TIGRE NumPy wrappers with pinned/staged host buffers where available. This preserves TIGRE physics but is not strict GPU-resident.
-- `device_tigre`: strict native bridge backend. It keeps ADMM-GMRES solver vectors host-resident, streams one z-shard at a time to GPU, and calls TIGRE CUDA kernels through the TomoAnchor native CuPy device-pointer bridge. On each machine/env, first run `python tools/build_tigre_device_backend.py --preflight-only`, then `python tools/build_tigre_device_backend.py --tigre-source tools/TIGRE`.
-- `device_tigre_resident`: full CuPy-resident backend. It keeps all V3 solver shards on the selected GPUs and is only appropriate when the whole ADMM-GMRES state fits in aggregate VRAM.
-- `auto`: uses `device_tigre` only when available, otherwise `staged_tigre` unless strict residency is required.
+- `staged_tigre`: stock TIGRE NumPy-wrapper fallback. It preserves TIGRE physics but is not strict native device-pointer residency.
+- `device_tigre_hybrid`: production native bridge mode. ADMM-GMRES solver vectors remain host-canonical NumPy shards while the current TIGRE input vector, projection windows/stacks, and reusable work buffers live on GPU according to the V3 memory plan.
+- `device_tigre_streamed`: legacy one-active-shard native bridge fallback for the lowest VRAM footprint.
+- `device_tigre_resident`: full CuPy-resident backend. It is selected only when the planner proves the whole ADMM-GMRES state fits safely.
+- `auto`: chooses resident, hybrid full-current-vector, hybrid shard-group, streamed, or staged fallback according to native bridge availability and the memory plan. Old `device_tigre` configs are interpreted as `device_tigre_hybrid`.
 
 Local example:
 
@@ -48,6 +49,10 @@ Cluster example:
 
 ```powershell
 sbatch cluster_templates/alliance_h100_tomoanchor_v3.sbatch
+# Explicit H100 hybrid variant:
+sbatch cluster_templates/alliance_h100_v3_hybrid.sbatch
+# Strict full-residency H100 variant:
+sbatch cluster_templates/alliance_h100_v3_resident.sbatch
 ```
 
 ## Current GPU-Resident Solver Status
@@ -75,7 +80,15 @@ Recommended for reconstruction:
 - NVIDIA GPU with a working driver.
 - CUDA 12 compatible runtime for the resident GPU path.
 - 24 GB+ VRAM for large MBIR tests.
-- Large system RAM for full-resolution V3 ADMM-GMRES because the streamed `device_tigre` mode keeps GMRES/TV solver vectors on host and streams active shards through GPU.
+- Large system RAM for full-resolution V3 ADMM-GMRES because hybrid and streamed modes keep GMRES/TV solver vectors host-canonical. Reduce `gmres_restart` when host RAM is tight.
+
+### V3 memory tuning
+
+If VRAM is low, use `residency_mode: auto`, increase `shard_count`, reduce `projection_window_views` or `projection_batch_size`, and avoid forcing `device_tigre_resident`.
+
+If host RAM is low, reduce `gmres_restart`, reduce `gmres_max_iterations` for testing, use a host with more RAM, or reduce the reconstruction grid/ROI.
+
+On H100-class GPUs, `auto` may cache the full current vector and full projection stack. Full solver residency is still used only when all ADMM-GMRES state fits with the configured safety margin.
 
 ## Core Python Packages
 
@@ -94,7 +107,7 @@ Core application:
 
 GPU-resident PDHG:
 
-- `cupy-cuda12x`
+- `cupy=13.4.1`
 - NVIDIA CUDA driver/runtime compatible with the installed CuPy package
 
 Optional experimental LEAP backend:
@@ -115,11 +128,7 @@ conda activate tomoanchor-v3
 
 Do not install the unrelated PyPI package named `tigre`; use CERN/TIGRE from conda channel `ccpi`.
 
-Install the CUDA-matched CuPy package for the resident GPU solver:
-
-```powershell
-python -m pip install cupy-cuda12x
-```
+`environment.v3.yml` already installs the validated Windows CuPy/TIGRE pairing for V3 use. Keep `cupy=13.4.1` with `numpy=1.26.4`; newer `cupy-cuda12x` pip wheels can upgrade NumPy to 2.x and break the `ccpi` TIGRE build.
 
 For optional LEAP/PyTorch experiments, install CUDA PyTorch in the same environment:
 
@@ -135,6 +144,12 @@ Run the self-test:
 
 ```powershell
 python mbir.py --self-test
+```
+
+On this workspace you can also use the local Windows launcher:
+
+```powershell
+.\run_tomoanchor_v3.ps1 -SelfTest
 ```
 
 Expected output includes:
@@ -158,6 +173,12 @@ From the repository root:
 
 ```powershell
 python mbir.py
+```
+
+On this workspace the same launch is available through:
+
+```powershell
+.\run_tomoanchor_v3.ps1
 ```
 
 or:

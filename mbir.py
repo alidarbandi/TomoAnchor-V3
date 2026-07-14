@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 PROJECT_DIR = Path(__file__).resolve().parent / "tv_mbir_ct_recon"
+PROJECT_ENV_PYTHON = Path(__file__).resolve().parent / ".micromamba" / "envs" / "tomoanchor-v3" / "python.exe"
 TOMOANCHOR_ENV_PYTHON = Path.home() / "micromamba" / "envs" / "tomoanchor-v3" / "python.exe"
 LEGACY_TOMOGRAM_RECON_PYTHON = (
     Path.home() / "AppData" / "Local" / "anaconda3" / "envs" / "tomogram-recon" / "python.exe"
@@ -26,7 +27,7 @@ def _candidate_env_pythons() -> tuple[Path, ...]:
     candidates = []
     if override:
         candidates.append(Path(override).expanduser())
-    candidates.extend((TOMOANCHOR_ENV_PYTHON, LEGACY_TOMOGRAM_RECON_PYTHON))
+    candidates.extend((PROJECT_ENV_PYTHON, TOMOANCHOR_ENV_PYTHON, LEGACY_TOMOGRAM_RECON_PYTHON))
     return tuple(candidates)
 
 
@@ -53,6 +54,23 @@ def _add_current_process_dll_dirs(env_root: Path) -> None:
             pass
 
 
+def _configure_cuda_env_vars(env: MutableMapping[str, str], env_root: Path) -> None:
+    libbin = env_root / "Library" / "bin"
+    if not any(libbin.glob("nvrtc-builtins64_*.dll")):
+        return
+    root_text = str(env_root)
+    for name in ("CUDA_PATH", "CUDA_HOME", "CUDA_ROOT"):
+        env[name] = root_text
+    conda_meta = env_root / "conda-meta"
+    if not conda_meta.exists():
+        return
+    for meta in conda_meta.glob("cuda-version-*.json"):
+        version_text = meta.name.removeprefix("cuda-version-").split("-", 1)[0].strip()
+        if not version_text:
+            continue
+        env[f"CUDA_PATH_V{version_text.replace('.', '_')}"] = root_text
+
+
 def _reexec_in_project_environment() -> None:
     try:
         current = Path(sys.executable).resolve()
@@ -69,6 +87,7 @@ def _reexec_in_project_environment() -> None:
             continue
         if current == resolved:
             _prepend_env_paths(os.environ, resolved.parent)
+            _configure_cuda_env_vars(os.environ, resolved.parent)
             _add_current_process_dll_dirs(resolved.parent)
             return
         if target is None:
@@ -80,6 +99,7 @@ def _reexec_in_project_environment() -> None:
     env = dict(os.environ)
     env["TOMOANCHOR_NO_ENV_REEXEC"] = "1"
     _prepend_env_paths(env, target.parent)
+    _configure_cuda_env_vars(env, target.parent)
     completed = subprocess.run([str(target), str(Path(__file__).resolve()), *sys.argv[1:]], env=env, check=False)
     raise SystemExit(int(completed.returncode))
 

@@ -1,0 +1,142 @@
+input:
+  # Fill these with paths visible from the Alliance compute node.
+  projection_folder: "/project/def-yourpi/yourname/tomoanchor/input/projections"
+  flat_folder: "/project/def-yourpi/yourname/tomoanchor/input/flats"
+  dark_folder: "/project/def-yourpi/yourname/tomoanchor/input/darks"
+  metadata_path: "/project/def-yourpi/yourname/tomoanchor/input/metadata.csv"
+  output_folder: "/scratch/yourname/tomoanchor_runs"
+
+metadata:
+  filename_column: ""
+  angle_column: ""
+  angle_rad_column: ""
+  x_shift_column: ""
+  y_shift_column: ""
+  remove_duplicate_endpoint: true
+  reverse_angle_order: false
+
+preprocessing:
+  use_dark: true
+  use_flat: true
+  negative_log: true
+  epsilon: 1.0e-6
+  transmission_clip_min: 1.0e-6
+  transmission_clip_max: 2.0
+  max_transmission_for_log: 2.0
+  clip_transmission: true
+  clip_negative_attenuation_to_zero: true
+  crop: [0, 0, 0, 0]
+  binning: [1, 1]
+  flip_horizontal: false
+  flip_vertical: false
+  transpose_for_tigre: false
+  truncation_correction: false
+  truncation_extension_fraction: 0.1
+
+geometry:
+  source_detector_distance_mm: null
+  source_origin_distance_mm: null
+  effective_pixel_size_um: 11.0
+  detector_pixel_size_mm: [null, null]
+  detector_pixels: [null, null]
+  voxel_size_mm: [0.011, 0.011, 0.011]
+  volume_voxels: [null, null, null]
+  detector_offset_pixels: [0.0, 0.0]
+  origin_offset_mm: [0.0, 0.0, 0.0]
+  angle_units: "degrees"
+  angle_start: 0.0
+  angle_end: 360.0
+  endpoint_included: false
+  angle_direction: "ccw"
+  angle_file: null
+  invert_angle_sign_for_tigre: true
+  fdk_filter: "ram_lak"
+
+alignment:
+  center_offset_pixels: 0.0
+  center_shift_sign: 1.0
+  center_offset_method: "detector_offset"
+  use_center_correction: true
+  use_drift_correction: true
+  drift_shift_file: null
+  estimate_drift: false
+  drift_units: "pixels_after_binning"
+  drift_stage: "transmission"
+  x_shift_sign: 1
+  y_shift_sign: 1
+  shift_interpretation_sign: 1
+  shift_interpolation_order: 1
+  shift_boundary_mode: "nearest"
+
+initialization:
+  mode: "fdk"
+  fdk_volume_path: null
+  constant_value: 0.0
+
+mbir:
+  solver: "tigre_zsharded_admm_gmres"
+  lambda_tv: 0.001
+  rho: 0.05
+  tv_type: "isotropic_3d"
+  tv_epsilon: 1.0e-8
+  positivity: true
+  max_admm_iterations: 50
+  tolerance_primal: 1.0e-4
+  tolerance_dual: 1.0e-4
+  tolerance_relative_change: 1.0e-5
+  projection_stride: 1
+  use_weights: false
+  weight_mode: "none"
+  weight_file: null
+  photon_count_based_weights: false
+  flat_intensity_based_weights: false
+
+gpu:
+  use_gpu: true
+  gpu_id: 0
+  gpu_selector: "auto"
+  use_cupy_for_tv_ops: true
+
+zsharded_admm:
+  enabled: true
+  # For a 4xH100 node, start with one z-shard per GPU.
+  shard_count: 4
+  shards_per_gpu: 1
+  residency_mode: "device_tigre_hybrid"
+  require_strict_gpu_residency: true
+  require_full_solver_residency: false
+  allow_hybrid_solver_state: true
+  projection_batch_size: 64
+  gmres_restart: 2
+  gmres_max_iterations: 20
+  gmres_tolerance: 1.0e-4
+  gmres_reorthogonalize: true
+  vram_safety_fraction: 0.85
+  min_free_vram_gb: 6.0
+  reserve_vram_gb: 3.0
+  projection_residency: "auto"
+  vector_cache_policy: "full_current_vector"
+  projection_window_views: "auto"
+  shard_group_slices: "auto"
+  reuse_device_buffers: true
+  trim_memory_pool_at_phase_boundaries: true
+  free_memory_pool_each_shard: false
+  prefer_full_projection_stack_on_gpu: true
+  prefer_full_current_vector_cache: true
+  store_full_projection_stack_on_gpu: true
+  precompute_rhs: true
+  pinned_host_staging: true
+  overlap_staging_and_tigre: false
+  checkpoint_every: 5
+  preview_every: 1
+  metrics_every: 1
+  max_adjointness_warning: 1.0e-2
+  run_operator_parity_tests: false
+  fail_on_operator_parity_error: false
+  gpus: "auto"
+  runtime_scratch_dir: null
+
+logging:
+  verbose: true
+  save_plots: true
+  save_intermediate: true
